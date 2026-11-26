@@ -375,6 +375,99 @@ function check(cond, msg) {
   const restored = await boxById(box50.id);
   check(JSON.stringify(restored.photos) === JSON.stringify(edited.photos), 'restored box has the same photos');
 
+  // ---------- Moving day panel ----------
+  // Boxes now: 1, 2 and 1024 at New apartment, 3 at Garage, 50 at Old apartment.
+  const scanTo = id => page.evaluate(id => { window.location.hash = 'box=' + id; }, id);
+  const scanText = () => page.textContent('#bvScanText');
+  await page.click('#movingDay summary');
+  check(await page.inputValue('#mdDestination') === 'New apartment', 'moving-day panel defaults to New apartment');
+  check((await page.textContent('#mdSummary')).includes('3 of 5 boxes at New apartment'), 'moving-day summary counts boxes there');
+  const groups = await page.$$eval('#mdMissing .md-group h3', hs => hs.map(h => h.textContent));
+  check(JSON.stringify(groups) === '["Garage (1)","Old apartment (1)"]', 'missing boxes grouped by where they are (' + groups + ')');
+  check(await page.$eval('#mdProgress', p => p.value === 3 && p.max === 5), 'progress bar shows 3 of 5');
+  await page.click('#mdMissing button:has-text("#50")');
+  await page.waitForSelector('#boxDialog[open]');
+  check((await page.textContent('#bvTitle')) === 'Box 50' && await page.isHidden('#bvScanResult'),
+        'tapping a missing box opens it without moving it');
+
+  // ---------- Scan mode ----------
+  await page.fill('#bvScanTarget', 'Truck');
+  await page.click('#bvScanStart');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('Moved to Truck (was at Old apartment)'));
+  check((await page.textContent('#bvScanProgress')) === '1 of 5 boxes at Truck', 'starting scan mode moves the open box');
+  check(await page.isVisible('#bvScanOn') && await page.isHidden('#bvScanOff'), 'box view shows scan mode is on');
+  check(await page.inputValue('#mdDestination') === 'Truck', 'moving-day panel follows the scan destination');
+  await page.click('#bvClose');
+  check((await page.textContent('#scanBannerText')).includes('moves that box to Truck'), 'banner shows scan mode is on');
+
+  await scanTo(ids[1]);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('Moved to Truck (was at New apartment)'));
+  check((await page.textContent('#bvScanProgress')) === '2 of 5 boxes at Truck', 'a scan moves the box straight away');
+  check(await page.evaluate(() => window.location.hash === ''), 'scan link cleared so a reload cannot move the box again');
+  await page.click('#bvScanUndo');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent === 'Undone: back at New apartment');
+  check((await boxById(ids[1])).location === 'New apartment' &&
+        (await page.textContent('#bvScanProgress')) === '1 of 5 boxes at Truck', 'Undo puts the box back');
+  await page.click('#bvClose');
+
+  await scanTo(box50.id);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent === 'Already at Truck');
+  check((await scanText()) === 'Already at Truck', 'scanning a box that is already there changes nothing');
+  await page.click('#bvClose');
+
+  await page.click('#boxTable tr:nth-child(2) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  await page.waitForTimeout(200);
+  check(await page.isHidden('#bvScanResult') && (await boxById(ids[2])).location === 'New apartment',
+        'View from the list never moves a box');
+  await page.click('#bvClose');
+
+  await page.reload();
+  await page.waitForSelector('#appMain:not([hidden])');
+  await page.waitForFunction(() => !document.getElementById('scanBanner').hidden);
+  check(true, 'scan mode stays on after a reload');
+
+  // Expired scan mode is ignored and cleared.
+  await page.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Truck', until: Date.now() - 1000 })));
+  await scanTo(ids[2]);
+  await page.waitForSelector('#boxDialog[open]');
+  await page.waitForTimeout(200);
+  check(await page.isHidden('#bvScanResult') && (await boxById(ids[2])).location === 'New apartment' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.scanMode') === null),
+        'expired scan mode no longer moves boxes');
+  await page.click('#bvClose');
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => document.getElementById('scanBanner').hidden);
+  check(true, 'banner goes away once scan mode has expired');
+
+  await page.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Truck', until: Date.now() + 60000 })));
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('scanBanner').hidden);
+  await page.click('#scanBannerStop');
+  check(await page.isHidden('#scanBanner') &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.scanMode') === null), 'Stop turns scan mode off');
+  await scanTo(ids[2]);
+  await page.waitForSelector('#boxDialog[open]');
+  await page.waitForTimeout(200);
+  check(await page.isHidden('#bvScanResult') && (await boxById(ids[2])).location === 'New apartment',
+        'after Stop, scans no longer move boxes');
+  await page.click('#bvClose');
+
+  // On a phone, the banner and the open panel fit the screen.
+  await phone.evaluate(() => {
+    localStorage.setItem('packingTracker.scanMode', JSON.stringify({ target: 'Truck', until: Date.now() + 60000 }));
+    localStorage.setItem('packingTracker.movingDayOpen', '1');
+  });
+  await phone.goto(BASE_URL);
+  await phone.waitForSelector('#appMain:not([hidden])');
+  await phone.waitForFunction(() => !document.getElementById('scanBanner').hidden && document.getElementById('movingDay').open);
+  check(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+        'scan banner and moving-day panel fit a phone screen');
+  await phone.screenshot({ path: path.join(OUT_DIR, 'phone-moving-day.png') });
+  await phone.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+
   // Sign out.
   await page.click('#logoutBtn');
   await page.waitForSelector('#loginView:not([hidden])');
