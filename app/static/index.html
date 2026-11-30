@@ -74,7 +74,7 @@
   button.small { padding: 4px 8px; font-size: .82rem; }
   .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   .toolbar { display: grid; gap: 8px; margin-bottom: 12px; }
-  @media (min-width: 600px) { .toolbar { grid-template-columns: 2fr 1fr 1fr; } }
+  @media (min-width: 600px) { .toolbar { grid-template-columns: 2fr 1fr 1fr 1fr; } }
   .bulk { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-size: .9rem; }
   .bulk input[type="text"] { width: 180px; flex: 0 1 auto; }
   .stats { font-size: .85rem; color: var(--muted); margin-bottom: 10px; }
@@ -381,6 +381,7 @@
       <input type="search" id="searchInput" placeholder="Search box number, contents, notes…" aria-label="Search">
       <select id="roomFilter" aria-label="Filter by room"></select>
       <select id="locationFilter" aria-label="Filter by location"></select>
+      <select id="showFilter" aria-label="Show only"></select>
     </div>
     <div class="bulk">
       <label class="checkbox" style="margin:0"><input type="checkbox" id="selectAll"> Select all shown</label>
@@ -1047,18 +1048,36 @@
     var noRoom = countWhere(function (b) { return !b.room; });
     if (noRoom) roomOptions.push({ value: NO_ROOM, label: "No room set (" + noRoom + ")" });
     fillFilter("roomFilter", "All rooms", roomOptions);
+
+    fillFilter("showFilter", "All boxes", SHOW_FILTERS.map(function (f) {
+      return { value: f.value, label: f.label + " (" + countWhere(f.test) + ")" };
+    }));
+  }
+
+  // Choices in the "Show" filter: each picks the boxes it shows.
+  var SHOW_FILTERS = [
+    { value: "openFirst", label: "Open first", test: function (b) { return b.openFirst; } },
+    { value: "fragile", label: "Fragile", test: function (b) { return b.fragile; } }
+  ];
+
+  function showFilterTest(value) {
+    for (var i = 0; i < SHOW_FILTERS.length; i++) if (SHOW_FILTERS[i].value === value) return SHOW_FILTERS[i].test;
+    return null;
   }
 
   function filteredBoxes() {
     var q = $("searchInput").value.trim().toLowerCase();
     var loc = $("locationFilter").value;
     var room = $("roomFilter").value;
+    var show = showFilterTest($("showFilter").value);
     return boxes.filter(function (b) {
+      if (show && !show(b)) return false;
       if (loc && b.location !== loc) return false;
       if (room === NO_ROOM && b.room) return false;
       if (room && room !== NO_ROOM && b.room !== room) return false;
       if (!q) return true;
-      var hay = [String(b.number), b.location, b.room, b.notes].concat(b.contents).join("\n").toLowerCase();
+      var hay = [String(b.number), b.location, b.room, b.notes, b.fragile ? "fragile" : "",
+                 b.openFirst ? "open first" : ""].concat(b.contents).join("\n").toLowerCase();
       return hay.indexOf(q) !== -1;
     });
   }
@@ -2023,6 +2042,7 @@
   $("searchInput").addEventListener("input", render);
   $("locationFilter").addEventListener("change", render);
   $("roomFilter").addEventListener("change", render);
+  $("showFilter").addEventListener("change", render);
   $("selectAll").addEventListener("change", function (e) {
     var checked = e.target.checked;
     document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = checked; });

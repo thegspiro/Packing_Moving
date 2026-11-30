@@ -268,6 +268,10 @@ Scan mode is saved on each phone separately, so two helpers can load the truck
 and unload at the new place at the same time. Only scanning a label or tapping
 a tag moves a box; opening one with **View** in the list never does.
 
+**Unpacking:** in the box list, **Show → Open first** lists the boxes to open
+first, and **Show → Fragile** the ones to handle with care. Searching for
+"open first" or "fragile" finds them too.
+
 ## Photos
 
 Each box can have up to 5 photos of its contents — handy for finding things

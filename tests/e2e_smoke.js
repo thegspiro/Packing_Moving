@@ -87,6 +87,16 @@ function check(cond, msg) {
   check((await page.$$('#boxTable tr')).length === 2, 'filter shows boxes without a room');
   await page.selectOption('#roomFilter', '');
 
+  // Show filter and search by markers: boxes 3 and 1024 are Open first; 1, 3 and 1024 are Fragile.
+  await page.selectOption('#showFilter', { label: 'Open first (2)' });
+  check((await page.$$('#boxTable tr')).length === 2, 'Show filter finds Open first boxes');
+  await page.selectOption('#showFilter', { label: 'Fragile (3)' });
+  check((await page.$$('#boxTable tr')).length === 3, 'Show filter finds Fragile boxes');
+  await page.selectOption('#showFilter', '');
+  await page.fill('#searchInput', 'open first');
+  check((await page.$$('#boxTable tr')).length === 2, 'searching "open first" finds those boxes');
+  await page.fill('#searchInput', '');
+
   // Duplicate number is rejected by the server.
   await page.fill('#boxNumber', '1');
   await page.fill('#boxLocation', 'X');
