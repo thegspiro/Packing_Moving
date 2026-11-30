@@ -74,7 +74,7 @@
   button.small { padding: 4px 8px; font-size: .82rem; }
   .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   .toolbar { display: grid; gap: 8px; margin-bottom: 12px; }
-  @media (min-width: 600px) { .toolbar { grid-template-columns: 2fr 1fr 1fr; } }
+  @media (min-width: 600px) { .toolbar { grid-template-columns: 2fr 1fr 1fr 1fr; } }
   .bulk { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-size: .9rem; }
   .bulk input[type="text"] { width: 180px; flex: 0 1 auto; }
   .stats { font-size: .85rem; color: var(--muted); margin-bottom: 10px; }
@@ -92,6 +92,7 @@
     margin: 2px 0 0 4px; vertical-align: middle;
   }
   .tag.first { background: #dbeafe; color: #1e40af; }
+  .tag.label { background: #fef3c7; color: #92400e; }
   .empty { text-align: center; color: var(--muted); padding: 30px 0; }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   #importFile { display: none; }
@@ -126,6 +127,26 @@
     margin: 12px 0 6px; font-size: .8rem; text-transform: uppercase; color: var(--muted); letter-spacing: .03em;
   }
   .md-boxes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .scan-banner.offline { background: #e0f2fe; border-bottom-color: #38bdf8; }
+  /* Printable moving-day checklist (only shown when printing) */
+  .checklist { color: #000; font-family: Arial, Helvetica, sans-serif; font-size: 10pt; }
+  .checklist h1 { font-size: 16pt; margin: 0 0 4px; }
+  .checklist p { margin: 0 0 10px; }
+  .checklist h2 { font-size: 12pt; margin: 14px 0 4px; break-after: avoid; }
+  .checklist table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .checklist th:nth-child(1) { width: 0.35in; }
+  .checklist th:nth-child(2) { width: 1.4in; }
+  .checklist th:nth-child(4) { width: 1.3in; }
+  .checklist th:nth-child(5) { width: 1.6in; }
+  .checklist td { overflow-wrap: anywhere; }
+  .checklist th, .checklist td {
+    border: 1px solid #000; padding: 3px 5px; vertical-align: top; font-size: 10pt;
+    color: #000; text-transform: none; letter-spacing: 0;
+  }
+  .checklist tr { break-inside: avoid; }
+  .checklist .cl-tick { width: 0.3in; }
+  .checklist .cl-tick span { display: inline-block; width: 0.18in; height: 0.18in; border: 1.5px solid #000; }
+  .checklist .cl-box { white-space: nowrap; font-weight: 700; }
   .scan-banner {
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
     padding: 10px 20px; background: #fef3c7; border-bottom: 1px solid #f59e0b; font-weight: 600;
@@ -135,7 +156,13 @@
   .status { font-size: .85rem; color: var(--danger); }
 
   /* Phones: show each box as a stacked card instead of a table row that runs off the screen. */
+  .form-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #formToggle, #formOpenBtn { display: none; }
   @media (max-width: 640px) {
+    /* Phones: the Add box form folds away behind one button so the box list is near the top. */
+    #formToggle { display: inline-block; }
+    .form-card.collapsed .form-head, .form-card.collapsed #boxForm { display: none; }
+    .form-card.collapsed #formOpenBtn { display: block; width: 100%; padding: 12px; font-size: 1rem; }
     main { padding: 12px; }
     table, table tbody { display: block; }
     table thead {
@@ -285,7 +312,7 @@
   @media print {
     html, body { background: #fff; margin: 0; padding: 0; }
     dialog { display: none !important; }
-    header, main, #loginView, #scanBanner { display: none !important; }
+    header, main, #loginView, #scanBanner, #offlineBanner { display: none !important; }
     #printArea { display: block; }
   }
 </style>
@@ -319,20 +346,31 @@
   <button type="button" class="small" id="scanBannerStop">Stop scan mode</button>
 </div>
 
+<div class="scan-banner offline" id="offlineBanner" hidden>
+  <span id="offlineBannerText" role="status"></span>
+  <button type="button" class="small" id="offlineRetry">Try again</button>
+</div>
+
 <main id="appMain" hidden>
   <details class="card moving-day" id="movingDay">
     <summary>Moving day <span class="md-summary" id="mdSummary"></span></summary>
     <div class="md-body">
       <label for="mdDestination">Track boxes going to</label>
       <input type="text" id="mdDestination" list="locationList" maxlength="60" placeholder="e.g. New apartment">
+      <button type="button" class="small" id="mdPrintChecklist">Print checklist</button>
+      <div class="hint">A paper copy of every box, grouped by room, to tick off if the tracker can't be reached.</div>
       <progress id="mdProgress" max="1" value="0" aria-label="Boxes at the destination"></progress>
       <div class="md-count" id="mdCount"></div>
       <div id="mdMissing"></div>
     </div>
   </details>
 
-  <section class="card" aria-labelledby="formTitle">
-    <h2 id="formTitle">Add box</h2>
+  <section class="card form-card collapsed" id="formCard" aria-labelledby="formTitle">
+    <div class="form-head">
+      <h2 id="formTitle">Add box</h2>
+      <button type="button" class="small" id="formToggle" aria-controls="boxForm" aria-expanded="false">Close</button>
+    </div>
+    <button type="button" class="primary" id="formOpenBtn" aria-controls="boxForm">+ Add box</button>
     <form id="boxForm" autocomplete="off">
       <input type="hidden" id="boxId">
       <input type="hidden" id="boxRev">
@@ -381,6 +419,7 @@
       <input type="search" id="searchInput" placeholder="Search box number, contents, notes…" aria-label="Search">
       <select id="roomFilter" aria-label="Filter by room"></select>
       <select id="locationFilter" aria-label="Filter by location"></select>
+      <select id="showFilter" aria-label="Show only"></select>
     </div>
     <div class="bulk">
       <label class="checkbox" style="margin:0"><input type="checkbox" id="selectAll"> Select all shown</label>
@@ -450,6 +489,22 @@
     <div class="bv-moved" id="bvMoved" role="status"></div>
   </div>
   <div class="bv-section">
+    <h4>Scan mode</h4>
+    <div id="bvScanOff">
+      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
+        Turns itself off after 12 hours.</div>
+      <div class="bv-move-other">
+        <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
+               aria-label="Move every scanned box to">
+        <button type="button" id="bvScanStart">Start</button>
+      </div>
+    </div>
+    <div id="bvScanOn" hidden>
+      <div id="bvScanStatus"></div>
+      <button type="button" class="bv-add-photo" id="bvScanStop">Stop scan mode</button>
+    </div>
+  </div>
+  <div class="bv-section">
     <h4 id="bvContentsTitle">Contents</h4>
     <ul id="bvContents"></ul>
   </div>
@@ -471,22 +526,6 @@
       <button type="button" id="bvCopyLink">Copy link</button>
     </div>
     <div class="hint bv-link-status" id="bvLinkStatus" role="status"></div>
-  </div>
-  <div class="bv-section">
-    <h4>Scan mode</h4>
-    <div id="bvScanOff">
-      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
-        Turns itself off after 12 hours.</div>
-      <div class="bv-move-other">
-        <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
-               aria-label="Move every scanned box to">
-        <button type="button" id="bvScanStart">Start</button>
-      </div>
-    </div>
-    <div id="bvScanOn" hidden>
-      <div id="bvScanStatus"></div>
-      <button type="button" class="bv-add-photo" id="bvScanStop">Stop scan mode</button>
-    </div>
   </div>
   <div class="actions">
     <button type="button" id="bvEdit">Edit</button>
@@ -540,6 +579,10 @@
   var MD_DEST_KEY = "packingTracker.movingDayDestination";
   var MD_OPEN_KEY = "packingTracker.movingDayOpen";
   var SCAN_MODE_MS = 12 * 60 * 60 * 1000;
+  var OFFLINE_COPY_KEY = "packingTracker.offlineCopy";   // last box list, for use without the server
+  var PENDING_KEY = "packingTracker.pendingMoves";        // moves not yet sent to the server
+  var OFFLINE_COPY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // same as the 30-day sign-in
+  var OFFLINE_RETRY_MS = 30 * 1000;
   var NO_ROOM = "\u0000none";
 
   var boxes = [];
@@ -625,7 +668,9 @@
   function loadBoxes() {
     return api("GET", "/api/boxes").then(function (data) {
       boxes = Array.isArray(data.boxes) ? data.boxes : [];
+      applyPending(boxes);
       boxesLoaded = true;
+      saveOfflineCopy();
       setStatus("");
       render();
       if (viewedBoxId) renderBoxView();
@@ -639,6 +684,7 @@
     $("appHeader").hidden = true;
     $("appMain").hidden = true;
     $("scanBanner").hidden = true;
+    $("offlineBanner").hidden = true;
     $("loginView").hidden = false;
     $("loginPassword").value = "";
     $("loginPassword").focus();
@@ -646,6 +692,7 @@
 
   function showApp() {
     authenticated = true;
+    offlineMode = false;
     $("loginView").hidden = true;
     $("appHeader").hidden = false;
     $("appMain").hidden = false;
@@ -657,6 +704,7 @@
       .then(function () {
         offerLegacyCopy();
         openBoxFromHash();
+        return flushPending();
       })
       .catch(reportError);
   }
@@ -672,6 +720,16 @@
   });
 
   $("logoutBtn").addEventListener("click", function () {
+    if (offlineMode) {
+      alert("Signing out needs a connection to the tracker. Try again once it can be reached.");
+      return;
+    }
+    var waiting = pendingCount();
+    if (waiting && !confirm(plural(waiting, "move") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
+                            " been sent to the tracker yet. Sign out anyway? " + (waiting === 1 ? "It" : "They") +
+                            " will be lost.")) return;
+    prefRemove(PENDING_KEY);
+    prefRemove(OFFLINE_COPY_KEY);
     api("POST", "/api/logout").catch(function () {}).then(function () {
       boxes = [];
       render();
@@ -886,7 +944,19 @@
     return null;
   }
 
+  var formOpenedByEdit = false; // the form was folded away (phones) before Edit opened it
+
+  function setFormCollapsed(collapsed) {
+    $("formCard").classList.toggle("collapsed", collapsed);
+    $("formToggle").setAttribute("aria-expanded", String(!collapsed));
+    $("formOpenBtn").setAttribute("aria-expanded", String(!collapsed));
+  }
+
   function resetForm() {
+    if (formOpenedByEdit) {
+      formOpenedByEdit = false;
+      setFormCollapsed(true);
+    }
     $("boxForm").reset();
     $("boxId").value = "";
     $("boxRev").value = "";
@@ -914,6 +984,10 @@
     $("formTitle").textContent = "Edit box " + box.number;
     $("saveBtn").textContent = "Save changes";
     $("cancelEditBtn").hidden = false;
+    if ($("formCard").classList.contains("collapsed")) {
+      formOpenedByEdit = true;
+      setFormCollapsed(false);
+    }
     $("boxContents").focus();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -1047,18 +1121,37 @@
     var noRoom = countWhere(function (b) { return !b.room; });
     if (noRoom) roomOptions.push({ value: NO_ROOM, label: "No room set (" + noRoom + ")" });
     fillFilter("roomFilter", "All rooms", roomOptions);
+
+    fillFilter("showFilter", "All boxes", SHOW_FILTERS.map(function (f) {
+      return { value: f.value, label: f.label + " (" + countWhere(f.test) + ")" };
+    }));
+  }
+
+  // Choices in the "Show" filter: each picks the boxes it shows.
+  var SHOW_FILTERS = [
+    { value: "openFirst", label: "Open first", test: function (b) { return b.openFirst; } },
+    { value: "fragile", label: "Fragile", test: function (b) { return b.fragile; } },
+    { value: "labels", label: "Label needs printing", test: labelNeedsPrinting }
+  ];
+
+  function showFilterTest(value) {
+    for (var i = 0; i < SHOW_FILTERS.length; i++) if (SHOW_FILTERS[i].value === value) return SHOW_FILTERS[i].test;
+    return null;
   }
 
   function filteredBoxes() {
     var q = $("searchInput").value.trim().toLowerCase();
     var loc = $("locationFilter").value;
     var room = $("roomFilter").value;
+    var show = showFilterTest($("showFilter").value);
     return boxes.filter(function (b) {
+      if (show && !show(b)) return false;
       if (loc && b.location !== loc) return false;
       if (room === NO_ROOM && b.room) return false;
       if (room && room !== NO_ROOM && b.room !== room) return false;
       if (!q) return true;
-      var hay = [String(b.number), b.location, b.room, b.notes].concat(b.contents).join("\n").toLowerCase();
+      var hay = [String(b.number), b.location, b.room, b.notes, b.fragile ? "fragile" : "",
+                 b.openFirst ? "open first" : ""].concat(b.contents).join("\n").toLowerCase();
       return hay.indexOf(q) !== -1;
     });
   }
@@ -1066,6 +1159,9 @@
   function render() {
     renderFilters();
     var shown = filteredBoxes();
+    // Keep ticked boxes ticked when the list is redrawn, e.g. after a refresh in the background.
+    var ticked = {};
+    selectedIds().forEach(function (id) { ticked[id] = true; });
     var tbody = $("boxTable");
     tbody.textContent = "";
 
@@ -1075,6 +1171,7 @@
       var tdSel = el("td");
       var cb = el("input", { type: "checkbox", className: "row-select" });
       cb.value = b.id;
+      cb.checked = !!ticked[b.id];
       cb.setAttribute("aria-label", "Select box " + b.number);
       tdSel.appendChild(cb);
       tr.appendChild(tdSel);
@@ -1082,6 +1179,7 @@
       var tdNum = el("td", { className: "num", text: "#" + b.number });
       if (b.fragile) tdNum.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
       if (b.openFirst) tdNum.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
+      appendLabelTag(tdNum, b);
       tr.appendChild(tdNum);
 
       tr.appendChild(b.room ? el("td", { text: b.room }) : el("td", { className: "muted", text: "—" }));
@@ -1116,7 +1214,7 @@
 
     $("emptyMsg").hidden = shown.length > 0;
     $("emptyMsg").textContent = boxes.length ? "No boxes match." : "No boxes yet. Add your first box on the left.";
-    $("selectAll").checked = false;
+    $("selectAll").checked = shown.length > 0 && shown.every(function (b) { return ticked[b.id]; });
 
     var itemCount = boxes.reduce(function (s, b) { return s + b.contents.length; }, 0);
     $("stats").textContent = boxes.length + " box(es), " + itemCount + " item(s) total" +
@@ -1125,6 +1223,7 @@
     if (!$("boxId").value && numberIsAuto) $("boxNumber").value = nextNumber();
     renderMovingDay();
     renderScanState();
+    renderOfflineState();
   }
 
   // ---------- Moving day panel ----------
@@ -1252,15 +1351,11 @@
     }
     var from = box.location;
     showScanResult("Moving to " + target + "…", target, null);
-    api("POST", "/api/boxes/move", { ids: [id], location: target })
+    sendMove([id], target)
       .then(function (res) {
-        if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
-        return loadBoxes();
-      })
-      .then(function () {
         if (viewedBoxId === id) {
-          showScanResult("✓ Moved to " + target + " (was at " + from + ")", target,
-                         { id: id, from: from, to: target });
+          showScanResult("✓ Moved to " + target + " (was at " + from + ")" + (res.saved ? SAVED_NOTE : ""),
+                         target, { id: id, from: from, to: target });
         }
       })
       .catch(function (err) {
@@ -1273,16 +1368,18 @@
     var undo = scanUndo;
     if (!undo) return;
     $("bvScanUndo").disabled = true;
-    api("POST", "/api/boxes/move", { ids: [undo.id], location: undo.from })
+    sendMove([undo.id], undo.from)
       .then(function (res) {
-        if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
-        return loadBoxes();
-      })
-      .then(function () {
-        if (viewedBoxId === undo.id) showScanResult("Undone: back at " + undo.from, undo.to, null);
+        if (viewedBoxId === undo.id) {
+          showScanResult("Undone: back at " + undo.from + (res.saved ? SAVED_NOTE : ""), undo.to, null);
+        }
       })
       .catch(reportError)
       .then(function () { $("bvScanUndo").disabled = false; });
+  }
+
+  function clearTicks() {
+    document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = false; });
   }
 
   function selectedIds() {
@@ -1517,7 +1614,37 @@
       }
     }
     area.classList.remove("measuring");
+    labelsJustPrinted = list.map(function (b) { return b.id; });
     window.print();
+  }
+
+  // ---------- Label reprint flags ----------
+  // The server works out labelStatus: "never" printed, "outdated" (something printed on it
+  // changed since), or "current".
+  function labelNeedsPrinting(b) {
+    return b.labelStatus === "never" || b.labelStatus === "outdated";
+  }
+
+  function appendLabelTag(parent, box) {
+    if (box.labelStatus === "outdated") {
+      parent.appendChild(el("span", { className: "tag label", text: "REPRINT LABEL" }));
+    } else if (box.labelStatus === "never") {
+      parent.appendChild(el("span", { className: "tag label", text: "NOT PRINTED" }));
+    }
+  }
+
+  var labelsJustPrinted = []; // ids of boxes whose labels were sent to the print window
+
+  // Browsers don't say whether the labels actually printed, so ask.
+  function askLabelsPrinted(ids) {
+    var first = findBox(ids[0]);
+    var what = ids.length === 1 ? "the label for box " + (first ? first.number : "") : "the labels for " + ids.length + " boxes";
+    if (!confirm("Did " + what + " print OK?\n\nOK marks " + (ids.length === 1 ? "it" : "them") +
+                 " as printed. Cancel if printing failed or was cancelled, and " +
+                 (ids.length === 1 ? "it stays" : "they stay") + " on the list of labels to print.")) return;
+    api("POST", "/api/boxes/labels", { ids: ids })
+      .then(loadBoxes)
+      .catch(reportError);
   }
 
   var pendingPrint = [];
@@ -1564,7 +1691,13 @@
     setTimeout(function () { printAtSize(list, sizeKey, copies); }, 50);
   });
 
-  window.addEventListener("afterprint", function () { $("printArea").textContent = ""; });
+  window.addEventListener("afterprint", function () {
+    $("printArea").textContent = "";
+    var ids = labelsJustPrinted;
+    labelsJustPrinted = [];
+    // Let the print window finish closing before asking.
+    if (ids.length) setTimeout(function () { askLabelsPrinted(ids); }, 0);
+  });
 
   // ---------- Box view (opened by scanning a label's QR code) ----------
   var viewedBoxId = null;
@@ -1608,6 +1741,7 @@
     badges.textContent = "";
     if (box.openFirst) badges.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
     if (box.fragile) badges.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
+    appendLabelTag(badges, box);
     $("bvRoom").textContent = box.room ? "Goes to: " + box.room : "No room set";
     $("bvLocation").textContent = "Now at: " + box.location;
 
@@ -1823,16 +1957,12 @@
     }
     var buttons = $("boxDialog").querySelectorAll("button");
     buttons.forEach(function (b) { b.disabled = true; });
-    api("POST", "/api/boxes/move", { ids: [id], location: loc })
+    sendMove([id], loc)
       .then(function (res) {
-        if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
-        return loadBoxes();
-      })
-      .then(function () {
         if (viewedBoxId !== id) return;
         $("bvMoveOther").value = "";
         renderBoxView();
-        $("bvMoved").textContent = "\u2713 Moved to " + loc;
+        $("bvMoved").textContent = "\u2713 Moved to " + loc + (res.saved ? SAVED_NOTE : "");
       })
       .catch(reportError)
       .then(function () {
@@ -1882,6 +2012,265 @@
     addBoxPhotos(files);
   });
   window.addEventListener("hashchange", openBoxFromHash);
+
+  // ---------- Moving day without the server ----------
+  // The page keeps a copy of the box list on this device. A move that can't reach the tracker is
+  // saved here and sent once it can: the last move sent wins, as for any other move. Over HTTPS
+  // a service worker (sw.js) also keeps the page itself, so a scanned label opens offline too.
+  var offlineMode = false;  // true when the page was opened from the saved copy
+  var offlineSavedAt = 0;
+  var offlineNotice = "";
+  var offlineNoticeTimer = null;
+  var flushing = false;
+  var reconnecting = false;
+  var SAVED_NOTE = " — saved on this device until the tracker can be reached";
+
+  function saveOfflineCopy() {
+    try {
+      window.localStorage.setItem(OFFLINE_COPY_KEY,
+        JSON.stringify({ savedAt: Date.now(), publicUrl: publicUrl, boxes: boxes }));
+    } catch (err) {
+      console.warn("Packing Tracker: could not save a copy of the boxes for offline use", err);
+    }
+  }
+
+  function readOfflineCopy() {
+    var copy = null;
+    try { copy = JSON.parse(prefGet(OFFLINE_COPY_KEY) || "null"); } catch (err) { copy = null; }
+    if (!copy || !Array.isArray(copy.boxes) || typeof copy.savedAt !== "number" ||
+        Date.now() - copy.savedAt > OFFLINE_COPY_MAX_AGE_MS) return null;
+    return copy;
+  }
+
+  // Saved moves: { boxId: { location, from, at } }. "from" is where the box was before the
+  // first saved move, so moving it back there cancels the entry instead of sending anything.
+  function readPending() {
+    var pending = null;
+    try { pending = JSON.parse(prefGet(PENDING_KEY) || "{}"); } catch (err) { pending = null; }
+    return pending && typeof pending === "object" && !Array.isArray(pending) ? pending : {};
+  }
+
+  function writePending(pending) {
+    if (Object.keys(pending).length) prefSet(PENDING_KEY, JSON.stringify(pending));
+    else prefRemove(PENDING_KEY);
+  }
+
+  function pendingCount() { return Object.keys(readPending()).length; }
+
+  function applyPending(list) {
+    var pending = readPending();
+    list.forEach(function (b) {
+      if (pending[b.id] && typeof pending[b.id].location === "string") b.location = pending[b.id].location;
+    });
+  }
+
+  function queueMoves(ids, location) {
+    var pending = readPending();
+    var queued = 0;
+    ids.forEach(function (id) {
+      var box = findBox(id);
+      if (!box) return;
+      var from = pending[id] ? pending[id].from : box.location;
+      if (location === from) delete pending[id];
+      else pending[id] = { location: location, from: from, at: Date.now() };
+      box.location = location;
+      queued++;
+    });
+    writePending(pending);
+    saveOfflineCopy();
+    render();
+    if (viewedBoxId) renderBoxView();
+    return queued;
+  }
+
+  // Resolves to { moved, saved }: saved is true when the move was kept on this device.
+  function sendMove(ids, location) {
+    if (offlineMode || navigator.onLine === false) {
+      return Promise.resolve({ moved: queueMoves(ids, location), saved: true });
+    }
+    return api("POST", "/api/boxes/move", { ids: ids, location: location }).then(function (res) {
+      if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
+      return loadBoxes().then(function () { return { moved: res.moved, saved: false }; });
+    }, function (err) {
+      if (err.status !== 0) throw err;
+      return { moved: queueMoves(ids, location), saved: true };
+    });
+  }
+
+  function dropPending(id, sentAt) {
+    var pending = readPending();
+    // A newer move for the same box may have been saved while this one was being sent.
+    if (pending[id] && pending[id].at === sentAt) {
+      delete pending[id];
+      writePending(pending);
+    }
+  }
+
+  function flushPending() {
+    if (flushing || offlineMode || !authenticated) return Promise.resolve();
+    var pending = readPending();
+    var ids = Object.keys(pending).sort(function (a, b) { return pending[a].at - pending[b].at; });
+    if (!ids.length) return Promise.resolve();
+    flushing = true;
+    var sent = 0, stopped = false, problems = [];
+    var chain = Promise.resolve();
+    ids.forEach(function (id) {
+      chain = chain.then(function () {
+        if (stopped) return;
+        var entry = pending[id];
+        return api("POST", "/api/boxes/move", { ids: [id], location: entry.location }).then(function (res) {
+          if (!res.moved) {
+            var box = findBox(id);
+            problems.push((box ? "Box " + box.number : "A box") + " was deleted before its move to " +
+                          entry.location + " could be sent.");
+          } else {
+            sent++;
+          }
+          dropPending(id, entry.at);
+        }, function (err) {
+          if (err.status === 0 || err.status === 401) { stopped = true; return; }
+          problems.push(err.message);
+          dropPending(id, entry.at);
+        });
+      });
+    });
+    return chain.then(function () {
+      flushing = false;
+      if (sent) showOfflineNotice("✓ Sent " + plural(sent, "saved move") + " to the tracker.");
+      if (problems.length) alert(problems.join("\n"));
+      return sent ? loadBoxes() : renderOfflineState();
+    }, function (err) {
+      flushing = false;
+      throw err;
+    });
+  }
+
+  function showOfflineNotice(text) {
+    offlineNotice = text;
+    clearTimeout(offlineNoticeTimer);
+    offlineNoticeTimer = setTimeout(function () { offlineNotice = ""; renderOfflineState(); }, 8000);
+    renderOfflineState();
+  }
+
+  function savedTime(ms) {
+    return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  function renderOfflineState() {
+    var waiting = pendingCount();
+    var text = "";
+    if (offlineMode) {
+      text = "Can't reach the tracker. Showing boxes saved on this device on " + savedTime(offlineSavedAt) +
+        ". Moves you make are saved here and sent when it can be reached." +
+        (waiting ? " Waiting to send: " + plural(waiting, "move") + "." : "");
+      $("offlineRetry").textContent = "Try again";
+    } else if (waiting) {
+      text = plural(waiting, "move") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
+        " been sent to the tracker yet.";
+      $("offlineRetry").textContent = "Send now";
+    } else {
+      text = offlineNotice;
+    }
+    $("offlineBannerText").textContent = text;
+    $("offlineRetry").hidden = !offlineMode && !waiting;
+    $("offlineBanner").hidden = !text || !authenticated;
+  }
+
+  // Opens the app from the saved copy when the tracker can't be reached at all.
+  function startOffline() {
+    var copy = readOfflineCopy();
+    if (!copy) return false;
+    offlineMode = true;
+    authenticated = true;
+    offlineSavedAt = copy.savedAt;
+    publicUrl = typeof copy.publicUrl === "string" ? copy.publicUrl : "";
+    boxes = copy.boxes;
+    applyPending(boxes);
+    boxesLoaded = true;
+    $("loginView").hidden = true;
+    $("appHeader").hidden = false;
+    $("appMain").hidden = false;
+    resetForm();
+    render();
+    openBoxFromHash();
+    return true;
+  }
+
+  function tryReconnect() {
+    if (reconnecting) return;
+    reconnecting = true;
+    api("GET", "/api/session")
+      .then(function (s) {
+        offlineMode = false;
+        if (s.authenticated) showApp(); else showLogin();
+      }, function () { /* still can't reach it */ })
+      .then(function () { reconnecting = false; });
+  }
+
+  function retryOffline() {
+    if (offlineMode) tryReconnect();
+    else if (authenticated && pendingCount()) flushPending().catch(reportError);
+  }
+
+  $("offlineRetry").addEventListener("click", retryOffline);
+  window.addEventListener("online", retryOffline);
+  setInterval(retryOffline, OFFLINE_RETRY_MS);
+
+  // Keeps a copy of the page so scanned labels open without a connection. Browsers allow this
+  // only over HTTPS (or on localhost), so on a plain http:// address it is skipped.
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register("/sw.js").catch(function (err) {
+      console.warn("Packing Tracker: could not keep an offline copy of the page", err);
+    });
+  }
+
+  // A paper checklist of every box, grouped by room, for when the tracker can't be reached.
+  function printChecklist() {
+    if (!boxes.length) {
+      alert("There are no boxes to put on a checklist yet.");
+      return;
+    }
+    var dest = cleanString($("mdDestination").value, MAX_LOCATION);
+    var sheet = el("div", { className: "checklist" });
+    sheet.appendChild(el("h1", { text: "Moving day checklist" }));
+    sheet.appendChild(el("p", { text: boxes.length + (boxes.length === 1 ? " box" : " boxes") +
+      " · printed " + new Date().toLocaleString() + (dest ? " · tick each box when it reaches " + dest : "") }));
+    var groups = {};
+    boxes.forEach(function (b) {
+      var room = b.room || "No room set";
+      (groups[room] = groups[room] || []).push(b);
+    });
+    Object.keys(groups).sort(function (a, b) { return a.localeCompare(b); }).forEach(function (room) {
+      sheet.appendChild(el("h2", { text: room + " (" + groups[room].length + ")" }));
+      var table = el("table");
+      var head = el("tr");
+      ["", "Box", "Contents", "Now at", "Notes"].forEach(function (h) { head.appendChild(el("th", { text: h })); });
+      table.appendChild(head);
+      groups[room].sort(function (a, b) { return a.number - b.number; }).forEach(function (b) {
+        var tr = el("tr");
+        var tick = el("td", { className: "cl-tick" });
+        tick.appendChild(el("span"));
+        tr.appendChild(tick);
+        tr.appendChild(el("td", { className: "cl-box", text: "#" + b.number +
+          (b.openFirst ? " OPEN FIRST" : "") + (b.fragile ? " FRAGILE" : "") }));
+        var items = b.contents.slice(0, 8).join(", ");
+        if (b.contents.length > 8) items += ", + " + (b.contents.length - 8) + " more";
+        tr.appendChild(el("td", { text: b.contents.length ? items : "(empty)" }));
+        tr.appendChild(el("td", { text: b.location }));
+        tr.appendChild(el("td", { text: b.notes }));
+        table.appendChild(tr);
+      });
+      sheet.appendChild(table);
+    });
+    var area = $("printArea");
+    area.textContent = "";
+    area.appendChild(sheet);
+    $("pageSizeStyle").textContent = "@media print { @page { size: auto; margin: 0.5in; } }";
+    labelsJustPrinted = []; // a checklist is not a label: don't ask about labels afterwards
+    window.print();
+  }
+
+  $("mdPrintChecklist").addEventListener("click", printChecklist);
 
   // ---------- Import / export ----------
   function download(path) {
@@ -1990,6 +2379,15 @@
     submitForm().then(function (box) { if (box) printLabels([box]); });
   });
   $("cancelEditBtn").addEventListener("click", resetForm);
+  $("formOpenBtn").addEventListener("click", function () {
+    setFormCollapsed(false);
+    $("boxRoom").focus();
+  });
+  $("formToggle").addEventListener("click", function () {
+    if ($("boxId").value) resetForm(); // closing mid-edit cancels the edit
+    formOpenedByEdit = false;
+    setFormCollapsed(true);
+  });
   $("mdDestination").value = prefGet(MD_DEST_KEY) || "New apartment";
   $("movingDay").open = prefGet(MD_OPEN_KEY) === "1";
   $("mdDestination").addEventListener("input", renderMovingDay);
@@ -2023,6 +2421,7 @@
   $("searchInput").addEventListener("input", render);
   $("locationFilter").addEventListener("change", render);
   $("roomFilter").addEventListener("change", render);
+  $("showFilter").addEventListener("change", render);
   $("selectAll").addEventListener("change", function (e) {
     var checked = e.target.checked;
     document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = checked; });
@@ -2035,10 +2434,11 @@
     var loc = cleanString($("bulkLocation").value, MAX_LOCATION);
     if (!ids.length) { alert("Select at least one box to move."); return; }
     if (!loc) { alert("Enter the location to move the boxes to."); return; }
-    api("POST", "/api/boxes/move", { ids: ids, location: loc })
+    sendMove(ids, loc)
       .then(function () {
         $("bulkLocation").value = "";
-        return loadBoxes();
+        clearTicks();
+        render();
       })
       .catch(reportError);
   });
@@ -2052,16 +2452,20 @@
 
   // Pick up changes made on other devices when this tab comes back into view.
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible" && authenticated) {
-      loadBoxes().catch(function (err) {
-        if (err.status !== 401) setStatus(err.message);
-      });
+    if (document.visibilityState !== "visible" || !authenticated) return;
+    if (offlineMode) {
+      tryReconnect();
+      return;
     }
+    loadBoxes().then(flushPending).catch(function (err) {
+      if (err.status !== 401) setStatus(err.message);
+    });
   });
 
   api("GET", "/api/session")
     .then(function (s) { if (s.authenticated) showApp(); else showLogin(); })
     .catch(function (err) {
+      if (err.status === 0 && startOffline()) return;
       showLogin();
       $("loginError").textContent = err.message;
     });

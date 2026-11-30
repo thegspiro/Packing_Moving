@@ -28,7 +28,11 @@ function check(cond, msg) {
   const pageErrors = [];
   const alerts = [];
   page.on('pageerror', e => pageErrors.push(e.message));
-  page.on('dialog', d => { alerts.push(d.type() + ': ' + d.message()); d.accept(); });
+  let dismissNextConfirm = false; // set to answer the next confirm() with Cancel
+  page.on('dialog', d => {
+    alerts.push(d.type() + ': ' + d.message());
+    if (dismissNextConfirm && d.type() === 'confirm') { dismissNextConfirm = false; d.dismiss(); } else d.accept();
+  });
 
   // Seed boxes as the old browser-only version would have saved them, before the page script runs.
   await page.addInitScript(() => {
@@ -57,6 +61,8 @@ function check(cond, msg) {
   check(alerts.some(a => a.includes('Copy them to the server')), 'offered to copy old browser boxes');
   check(alerts.some(a => a.includes('Copied 2 box(es)')), 'old browser boxes copied to server');
   check(await page.inputValue('#boxNumber') === '3', 'next box number auto-filled');
+  check(await page.isVisible('#boxForm') && await page.isHidden('#formOpenBtn') && await page.isHidden('#formToggle'),
+        'desktop: Add box form always shown');
 
   // Add a box with the new fields.
   await page.fill('#boxRoom', 'Kitchen');
@@ -87,6 +93,16 @@ function check(cond, msg) {
   check((await page.$$('#boxTable tr')).length === 2, 'filter shows boxes without a room');
   await page.selectOption('#roomFilter', '');
 
+  // Show filter and search by markers: boxes 3 and 1024 are Open first; 1, 3 and 1024 are Fragile.
+  await page.selectOption('#showFilter', { label: 'Open first (2)' });
+  check((await page.$$('#boxTable tr')).length === 2, 'Show filter finds Open first boxes');
+  await page.selectOption('#showFilter', { label: 'Fragile (3)' });
+  check((await page.$$('#boxTable tr')).length === 3, 'Show filter finds Fragile boxes');
+  await page.selectOption('#showFilter', '');
+  await page.fill('#searchInput', 'open first');
+  check((await page.$$('#boxTable tr')).length === 2, 'searching "open first" finds those boxes');
+  await page.fill('#searchInput', '');
+
   // Duplicate number is rejected by the server.
   await page.fill('#boxNumber', '1');
   await page.fill('#boxLocation', 'X');
@@ -112,6 +128,14 @@ function check(cond, msg) {
   check(alerts.some(a => a.includes('changed on another device')), 'stale edit rejected instead of overwriting');
   await page.click('#cancelEditBtn');
 
+  // Ticked boxes stay ticked when the list refreshes.
+  await page.check('#boxTable tr:nth-child(2) .row-select');
+  await page.click('#refreshBtn');
+  await page.waitForTimeout(300);
+  check(await page.isChecked('#boxTable tr:nth-child(2) .row-select') &&
+        !(await page.isChecked('#boxTable tr:nth-child(1) .row-select')), 'ticked boxes stay ticked after a refresh');
+  await page.uncheck('#boxTable tr:nth-child(2) .row-select');
+
   // Bulk move.
   await page.check('#selectAll');
   await page.fill('#bulkLocation', 'New apartment');
@@ -119,6 +143,7 @@ function check(cond, msg) {
   await page.waitForFunction(() =>
     [...document.querySelectorAll('#boxTable tr td:nth-child(4)')].every(td => td.textContent === 'New apartment'));
   check(true, 'bulk move updated every box');
+  check((await page.$$('#boxTable .row-select:checked')).length === 0, 'ticks are cleared after a bulk move');
 
   // Data is on the server: a fresh browser context (no localStorage) sees it after signing in.
   const page2 = await (await browser.newContext()).newPage();
@@ -205,6 +230,27 @@ function check(cond, msg) {
   });
   check(phoneLayout.pageWidth <= phoneLayout.vw && phoneLayout.offScreen.length === 0,
         'box list fits a phone screen (' + JSON.stringify(phoneLayout) + ')');
+
+  // Phones: the Add box form folds away so the box list is on the first screen.
+  await phone.click('#bvClose');
+  const folded = await phone.evaluate(() => ({
+    listTop: Math.round(document.getElementById('listTitle').getBoundingClientRect().top + window.scrollY),
+    screen: window.innerHeight, formShown: !!document.getElementById('boxForm').offsetParent }));
+  check(!folded.formShown && folded.listTop < folded.screen,
+        'phone: form folded away, box list on the first screen (' + JSON.stringify(folded) + ')');
+  await phone.click('#formOpenBtn');
+  check(await phone.isVisible('#boxForm') && await phone.isVisible('#formToggle') && await phone.isHidden('#formOpenBtn'),
+        'phone: + Add box opens the form');
+  await phone.click('#formToggle');
+  check(await phone.isHidden('#boxForm') && await phone.isVisible('#formOpenBtn'), 'phone: Close folds the form away');
+  await phone.click('#boxTable tr:first-child button:has-text("Edit")');
+  check(await phone.isVisible('#boxForm') && (await phone.textContent('#formTitle')).startsWith('Edit box'),
+        'phone: Edit opens the form');
+  await phone.click('#cancelEditBtn');
+  check(await phone.isHidden('#boxForm'), 'phone: after Cancel edit the form folds away again');
+  const sectionOrder = await phone.$$eval('#boxDialog .bv-section h4', hs => hs.map(h => h.textContent.replace(/ \(\d+\)$/, '')));
+  check(sectionOrder.slice(0, 2).join('|') === 'Move to|Scan mode' && sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
+        'box view: Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
 
   // Unknown box link.
   await page.evaluate(() => { window.location.hash = 'box=no-such-box'; });
@@ -467,6 +513,137 @@ function check(cond, msg) {
         'scan banner and moving-day panel fit a phone screen');
   await phone.screenshot({ path: path.join(OUT_DIR, 'phone-moving-day.png') });
   await phone.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+
+  // ---------- Label reprint flags ----------
+  await page.evaluate(() => { window.print = () => {}; }); // the page was reloaded during the scan-mode checks
+  const printWindowClosed = () => page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  const row60 = '#boxTable tr:has-text("#60")';
+  await page.fill('#boxNumber', '60');
+  await page.fill('#boxLocation', 'Old apartment');
+  await page.fill('#boxContents', 'Lamp');
+  await page.click('#saveBtn');
+  await page.waitForSelector(row60);
+  check((await page.textContent(row60)).includes('NOT PRINTED'), 'a new box shows NOT PRINTED');
+  await page.click(row60 + ' button:has-text("Print")');
+  await page.check('input[name="labelSize"][value="2x1"]');
+  await page.click('#sizeDialog button[value="print"]');
+  await page.waitForTimeout(150);
+  await printWindowClosed();
+  await page.waitForFunction(() => !document.querySelector('#boxTable').textContent.includes('NOT PRINTED') ||
+    ![...document.querySelectorAll('#boxTable tr')].find(tr => tr.textContent.includes('#60')).textContent.includes('NOT PRINTED'));
+  check(alerts.some(a => a.includes('Did the label for box 60 print OK?')), 'after printing, asks whether the label printed');
+  check(!(await page.textContent(row60)).includes('NOT PRINTED'), 'answering OK records the label as printed');
+  const id60 = await page.evaluate(async () => (await (await fetch('/api/boxes')).json()).boxes.find(b => b.number === 60).id);
+  await page.evaluate(id => fetch('/api/boxes/move', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'packing-tracker' },
+    body: JSON.stringify({ ids: [id], location: 'Truck' }) }), id60);
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => [...document.querySelectorAll('#boxTable tr')]
+    .some(tr => tr.textContent.includes('#60') && tr.textContent.includes('REPRINT LABEL')));
+  check(true, 'moving the box flags its label for reprinting');
+  await page.selectOption('#showFilter', 'labels');
+  check((await page.textContent('#boxTable')).includes('#60'), 'Show: Label needs printing lists it');
+  dismissNextConfirm = true;
+  await page.click(row60 + ' button:has-text("Print")');
+  await page.click('#sizeDialog button[value="print"]');
+  await page.waitForTimeout(150);
+  await printWindowClosed();
+  await page.waitForTimeout(300);
+  check((await page.textContent(row60)).includes('REPRINT LABEL'), 'answering Cancel leaves the label flagged');
+  await page.selectOption('#showFilter', '');
+
+  // ---------- Moving day without the server ----------
+  // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
+  // would over HTTPS. Boxes now: 1, 2, 1024 at New apartment; 3 at Garage; 50, 60 at Truck.
+  const offCtx = await browser.newContext({ viewport: { width: 1300, height: 900 } });
+  const watch = p => {
+    p.on('pageerror', e => pageErrors.push(e.message));
+    p.on('dialog', d => { alerts.push(d.type() + ': ' + d.message()); d.accept(); });
+    return p;
+  };
+  const off = watch(await offCtx.newPage());
+  await off.goto(BASE_URL);
+  await off.fill('#loginPassword', PASSWORD);
+  await off.click('#loginBtn');
+  await off.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 6);
+  await off.evaluate(() => navigator.serviceWorker.ready);
+  await off.reload();
+  await off.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 6);
+  check(await off.evaluate(() => !!navigator.serviceWorker.controller), 'service worker keeps a copy of the page');
+
+  // Printable checklist.
+  await off.evaluate(() => { window.print = () => { window.__printed = true; }; });
+  await off.click('#movingDay summary');
+  await off.click('#mdPrintChecklist');
+  const sheet = await off.evaluate(() => ({
+    rows: document.querySelectorAll('#printArea .checklist tr').length - document.querySelectorAll('#printArea .checklist table').length,
+    groups: [...document.querySelectorAll('#printArea .checklist h2')].map(h => h.textContent),
+    pageSize: document.getElementById('pageSizeStyle').textContent, printed: window.__printed }));
+  check(sheet.printed && sheet.rows === 6 && sheet.pageSize.includes('size: auto'),
+        'Print checklist lists every box on regular paper (' + sheet.rows + ' rows)');
+  check(sheet.groups.includes('Kitchen (1)') && sheet.groups.includes('No room set (4)'),
+        'checklist is grouped by room (' + sheet.groups.join(', ') + ')');
+  const labelQuestions = alerts.filter(a => a.includes('print OK?')).length;
+  await off.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  await off.waitForTimeout(200);
+  check(alerts.filter(a => a.includes('print OK?')).length === labelQuestions, 'printing the checklist does not ask about labels');
+
+  // A move in an open page with no connection is saved on the device.
+  await offCtx.setOffline(true);
+  await off.click('#boxTable tr:nth-child(2) button:has-text("View")');
+  await off.waitForSelector('#boxDialog[open]');
+  await off.fill('#bvMoveOther', 'Garage');
+  await off.click('#bvMoveOtherBtn');
+  await off.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
+  check((await off.textContent('#bvLocation')) === 'Now at: Garage', 'offline: a move shows straight away');
+  check((await off.textContent('#offlineBannerText')).includes("1 move saved on this device hasn't been sent"),
+        'offline: the banner counts the saved move');
+  check((await boxById(ids[2])).location === 'New apartment', 'offline: the server is unchanged until it can be reached');
+  await off.click('#bvMoveButtons button:has-text("New apartment")');
+  await off.waitForFunction(() => document.getElementById('offlineBanner').hidden);
+  check(true, 'offline: moving a box back where it was cancels its saved move');
+  await off.fill('#bvMoveOther', 'Garage');
+  await off.click('#bvMoveOtherBtn');
+  await off.waitForFunction(() => !document.getElementById('offlineBanner').hidden);
+  await off.click('#bvClose');
+
+  // A scanned label opens a new tab: with no connection the saved page and boxes are used.
+  await off.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Truck', until: Date.now() + 60000 })));
+  const scanTab = watch(await offCtx.newPage());
+  await scanTab.goto(BASE_URL + '/#box=' + ids[1024]);
+  await scanTab.waitForSelector('#boxDialog[open]');
+  check((await scanTab.textContent('#bvTitle')) === 'Box 1024', 'offline: a scanned label opens from the saved copy');
+  check((await scanTab.textContent('#offlineBannerText')).includes("Can't reach the tracker"),
+        'offline: the page says it is showing saved boxes');
+  await scanTab.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('saved on this device'));
+  check((await scanTab.textContent('#bvScanText')).startsWith('✓ Moved to Truck'), 'offline: scan mode saves the move');
+  await scanTab.click('#bvClose');
+  await scanTab.click('#logoutBtn');
+  check(alerts.some(a => a.includes('Signing out needs a connection')), 'offline: Sign out explains it needs a connection');
+
+  // Back online: the saved moves are sent (the last move sent wins). Every tab shares them, so
+  // close the first tab to have this one send them.
+  await off.close();
+  await offCtx.setOffline(false);
+  await scanTab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 2 saved moves'));
+  check((await boxById(ids[2])).location === 'Garage' && (await boxById(ids[1024])).location === 'Truck',
+        'back online: both saved moves reach the server');
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+        'back online: nothing is left waiting to send');
+  await scanTab.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+  if (await scanTab.evaluate(() => document.getElementById('boxDialog').open)) await scanTab.click('#bvClose');
+  await scanTab.click('#logoutBtn');
+  await scanTab.waitForSelector('#loginView:not([hidden])');
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.offlineCopy') === null),
+        'Sign out removes the saved copy of the boxes');
+  await offCtx.setOffline(true);
+  const afterSignOut = watch(await offCtx.newPage());
+  await afterSignOut.goto(BASE_URL + '/#box=' + ids[1]);
+  await afterSignOut.waitForSelector('#loginView:not([hidden])');
+  check(await afterSignOut.isHidden('#appMain'), 'after Sign out, nothing is shown without a connection');
+  await offCtx.close();
 
   // Sign out.
   await page.click('#logoutBtn');

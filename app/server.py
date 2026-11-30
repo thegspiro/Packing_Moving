@@ -49,6 +49,7 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/qrcode.js": ("qrcode.js", "text/javascript; charset=utf-8"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
 }
 MAX_PUBLIC_URL = 200
 
@@ -123,7 +124,22 @@ MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS photos_box_id ON photos (box_id);
     """,
+    # 3: label reprint tracking. content_rev counts changes to anything a label prints (number,
+    # room, location, contents, notes, Fragile / Open first). label_rev is the content_rev the
+    # label was last printed at (0 = never printed). label_url is PUBLIC_URL at that time, since
+    # QR codes link there (NULL = unknown). Existing boxes start out as printed and current.
+    """
+    ALTER TABLE boxes ADD COLUMN content_rev   INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE boxes ADD COLUMN label_rev     INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE boxes ADD COLUMN label_url     TEXT;
+    ALTER TABLE boxes ADD COLUMN label_printed TEXT NOT NULL DEFAULT '';
+    """,
 ]
+
+# Box fields printed on a label: a change to any of them means the label needs reprinting.
+LABEL_FIELDS = ("number", "location", "room", "contents", "notes", "fragile", "openFirst")
+# labelStatus from a backup -> (content_rev, label_rev) to store. Anything else counts as current.
+LABEL_STATUS_REVS = {"never": (1, 0), "outdated": (2, 1)}
 
 
 class ApiError(Exception):
@@ -252,6 +268,7 @@ def sanitize_import(data, keep_photo_refs=False):
             "fragile": raw.get("fragile") is True,
             "openFirst": raw.get("openFirst") is True,
         }
+        box["contentRev"], box["labelRev"] = LABEL_STATUS_REVS.get(raw.get("labelStatus"), (1, 1))
         if keep_photo_refs:
             box["photoRefs"] = raw.get("photos")
         boxes.append(box)
@@ -341,8 +358,9 @@ def load_backup_photo(zf, member):
 class Store:
     """SQLite-backed storage. One short-lived connection per operation; writes are serialised."""
 
-    def __init__(self, db_path):
+    def __init__(self, db_path, public_url=""):
         self.db_path = db_path
+        self.public_url = public_url  # labels printed for a different PUBLIC_URL count as outdated
         self.data_dir = os.path.dirname(os.path.abspath(db_path))
         self._write_lock = threading.Lock()
         self._migrate()
@@ -371,8 +389,16 @@ class Store:
             finally:
                 conn.close()
 
-    @staticmethod
-    def _row_to_box(row, photos=None):
+    def _label_status(self, row):
+        if row["label_rev"] == 0:
+            return "never"
+        if row["label_rev"] < row["content_rev"]:
+            return "outdated"
+        if row["label_url"] is not None and row["label_url"] != self.public_url:
+            return "outdated"
+        return "current"
+
+    def _row_to_box(self, row, photos=None):
         return {
             "id": row["id"],
             "number": row["number"],
@@ -385,6 +411,8 @@ class Store:
             "rev": row["rev"],
             "updated": row["updated"],
             "photos": photos or [],
+            "labelStatus": self._label_status(row),
+            "labelPrinted": row["label_printed"],
         }
 
     @staticmethod
@@ -409,9 +437,10 @@ class Store:
     def _insert_boxes(conn, boxes, stamp):
         conn.executemany(
             "INSERT INTO boxes (id, number, location, room, contents, notes, fragile, "
-            "open_first, rev, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            "open_first, rev, updated, content_rev, label_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
             [(b["id"], b["number"], b["location"], b["room"], json.dumps(b["contents"]),
-              b["notes"], int(b["fragile"]), int(b["openFirst"]), stamp) for b in boxes])
+              b["notes"], int(b["fragile"]), int(b["openFirst"]), stamp,
+              b.get("contentRev", 1), b.get("labelRev", 1)) for b in boxes])
 
     def get_or_create_secret(self):
         with self._write_lock:
@@ -454,7 +483,7 @@ class Store:
                 with conn:
                     conn.execute(
                         "INSERT INTO boxes (id, number, location, room, contents, notes, fragile, "
-                        "open_first, rev, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                        "open_first, rev, updated, label_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0)",
                         (box_id, box["number"], box["location"], box["room"],
                          json.dumps(box["contents"]), box["notes"], int(box["fragile"]),
                          int(box["openFirst"]), now_iso()))
@@ -475,12 +504,15 @@ class Store:
                                    % current["number"])
                 if self._number_taken(conn, box["number"], exclude_id=box_id):
                     raise ApiError(HTTPStatus.CONFLICT, "Box %d already exists." % box["number"])
+                label_changed = any(current[field] != box[field] for field in LABEL_FIELDS)
                 with conn:
                     conn.execute(
                         "UPDATE boxes SET number = ?, location = ?, room = ?, contents = ?, notes = ?, "
-                        "fragile = ?, open_first = ?, rev = rev + 1, updated = ? WHERE id = ?",
+                        "fragile = ?, open_first = ?, rev = rev + 1, content_rev = content_rev + ?, "
+                        "updated = ? WHERE id = ?",
                         (box["number"], box["location"], box["room"], json.dumps(box["contents"]),
-                         box["notes"], int(box["fragile"]), int(box["openFirst"]), now_iso(), box_id))
+                         box["notes"], int(box["fragile"]), int(box["openFirst"]), int(label_changed),
+                         now_iso(), box_id))
                 return self.get_box(conn, box_id)
             finally:
                 conn.close()
@@ -506,10 +538,28 @@ class Store:
                 with conn:
                     for box_id in box_ids:
                         cur = conn.execute(
-                            "UPDATE boxes SET location = ?, rev = rev + 1, updated = ? WHERE id = ?",
-                            (location, stamp, box_id))
+                            "UPDATE boxes SET content_rev = content_rev + (location <> ?), location = ?, "
+                            "rev = rev + 1, updated = ? WHERE id = ?",
+                            (location, location, stamp, box_id))
                         moved += cur.rowcount
                 return moved
+            finally:
+                conn.close()
+
+    def mark_labels_printed(self, box_ids):
+        """Record that these boxes' labels were printed as they are now. Returns how many matched."""
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                stamp = now_iso()
+                recorded = 0
+                with conn:
+                    for box_id in box_ids:
+                        cur = conn.execute(
+                            "UPDATE boxes SET label_rev = content_rev, label_url = ?, label_printed = ? "
+                            "WHERE id = ?", (self.public_url, stamp, box_id))
+                        recorded += cur.rowcount
+                return recorded
             finally:
                 conn.close()
 
@@ -1060,6 +1110,17 @@ class TrackerHandler(BaseHTTPRequestHandler):
         if match:
             raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
 
+        if method == "POST" and path == "/api/boxes/labels":
+            data = self._read_json()
+            ids = data.get("ids") if isinstance(data, dict) else None
+            if (not isinstance(ids, list) or not ids or len(ids) > MAX_BULK_IDS
+                    or not all(isinstance(i, str) and BOX_ID_RE.match(i) for i in ids)):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "List the boxes whose labels were printed.")
+            recorded = self.store.mark_labels_printed(ids)
+            LOG.info("Recorded %d printed label(s) from %s", recorded, client)
+            self._json(HTTPStatus.OK, {"recorded": recorded})
+            return True
+
         if method == "GET" and path == "/api/export":
             # Boxes only; the format is unchanged from before photos existed.
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1140,10 +1201,11 @@ def drop_privileges(data_dir):
 
 def make_server(host, port, data_dir, password, public_url=""):
     os.makedirs(data_dir, exist_ok=True)
-    store = Store(os.path.join(data_dir, "tracker.db"))
+    public_url = parse_public_url(public_url)
+    store = Store(os.path.join(data_dir, "tracker.db"), public_url)
     auth = Auth(password, store.get_or_create_secret())
     handler = type("BoundTrackerHandler", (TrackerHandler,),
-                   {"store": store, "auth": auth, "public_url": parse_public_url(public_url)})
+                   {"store": store, "auth": auth, "public_url": public_url})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server

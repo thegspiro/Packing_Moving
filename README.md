@@ -13,6 +13,7 @@ every browser and device sees the same boxes. Sign-in uses one shared password.
 |---|---|
 | `app/server.py` | Web server and JSON API (Python 3 standard library only) |
 | `app/static/index.html` | The web page |
+| `app/static/sw.js` | Keeps a copy of the page on phones so labels open offline (HTTPS only) |
 | `Dockerfile`, `docker-compose.yml` | Container setup |
 | `.env.example` | Settings template — copy to `.env` (never commit `.env`) |
 | `app/static/qrcode.js` | QR code library ([qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), MIT — see `app/static/THIRD_PARTY_LICENSES.md`) |
@@ -187,11 +188,22 @@ Database changes are applied automatically on start. If you go back to an older
 version after the database was upgraded, the container refuses to start rather
 than risk your data; restore a backup or reinstall the newer version.
 
-### Going back to the version before photos
+### Going back to an older version
 
-The photos update adds a table to the database. To go back to the previous
-version anyway, **export a backup first**, stop the tracker, then remove the
-photos table (this **deletes all photos**; boxes are kept):
+Two updates have changed the database: photos (database version 2) and label
+reprint flags (version 3). To go back to a version from before them anyway,
+**export a backup first** and stop the tracker. Then undo the changes, newest
+first, until you reach the version you want.
+
+**Before reprint flags** (version 3 to 2): this removes the record of which
+labels need printing; boxes and photos are kept.
+
+```bash
+docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('ALTER TABLE boxes DROP COLUMN content_rev; ALTER TABLE boxes DROP COLUMN label_rev; ALTER TABLE boxes DROP COLUMN label_url; ALTER TABLE boxes DROP COLUMN label_printed; PRAGMA user_version = 2;'); c.close()"
+```
+
+**Before photos** (version 2 to 1, after the step above): this **deletes all
+photos**; boxes are kept.
 
 ```bash
 docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('DROP INDEX IF EXISTS photos_box_id; DROP TABLE IF EXISTS photos; PRAGMA user_version = 1; VACUUM;'); c.close()"
@@ -206,6 +218,19 @@ Each Print button asks for the label size and number of copies (1–4). In the
 browser's print window, choose the paper size that matches your roll, set
 Margins to **None** and Scale to **Default/100%**. The printer must offer that
 paper size — for a wireless Rollo, add custom sizes in the Rollo app.
+
+### Reprinting labels
+
+When the print window closes, the tracker asks whether the labels printed OK.
+Answer **OK** to record them as printed, or **Cancel** if printing failed.
+
+A box is tagged **NOT PRINTED** until its label has been printed, and
+**REPRINT LABEL** once anything printed on the label changes: its number,
+room, location (so every move), contents, notes or Fragile / Open first. A
+change to `PUBLIC_URL` also flags every label, because their QR codes point to
+the old address. Boxes that existed before this was added start out as up to
+date. To catch up, choose **Show → Label needs printing** in the box list, tick
+**Select all shown** and click **Print selected labels**.
 
 ## QR codes
 
@@ -267,6 +292,60 @@ itself off after 12 hours, so a forgotten setting can't move boxes the next day.
 Scan mode is saved on each phone separately, so two helpers can load the truck
 and unload at the new place at the same time. Only scanning a label or tapping
 a tag moves a box; opening one with **View** in the list never does.
+
+**Unpacking:** in the box list, **Show → Open first** lists the boxes to open
+first, and **Show → Fragile** the ones to handle with care. Searching for
+"open first" or "fragile" finds them too.
+
+### When the tracker can't be reached
+
+On moving day the server may be unplugged, or the new place may have no
+network yet. The tracker keeps working as far as it can:
+
+- **Print checklist** (in the Moving day panel) prints every box on ordinary
+  paper, grouped by room, with a tick box, contents, where it is now and notes.
+  Works no matter what.
+- **Moves are saved on the phone.** Each signed-in phone or computer keeps a
+  copy of the box list. A move it can't send (a Move button, scan mode, Undo or
+  **Move selected**) is saved there and sent by itself once the tracker can be
+  reached again; a blue banner shows how many are waiting, with **Send now**. As
+  with any move, the last one sent wins. Moving a box back to where it was
+  cancels its saved move.
+- **Scanning labels with no connection needs HTTPS.** Scanning opens a new
+  browser tab, and phones can only open the tracker without a connection if it
+  is served over `https://`. Then the page and the saved box list open as
+  usual, with a banner saying when the list was saved, and moves (scan mode
+  included) are saved as above. Over plain `http://` a scanned label can't open
+  until the tracker is back, but moves made in a tab that's already open are
+  still saved. One way to get HTTPS on a home network is Tailscale's
+  [serve](https://tailscale.com/kb/1312/serve) feature. Set **Public URL** to
+  the `https://` address before printing labels or writing NFC tags.
+
+Before the server goes offline, open the tracker on every helper's phone so
+each has a fresh copy. Adding, editing or deleting boxes, photos and backups
+still need the tracker, and photos don't show without it.
+
+The copy of the box list stays on each device for up to 30 days, so anyone who
+can open that phone's browser can see box contents during that time. **Sign
+out** removes it; signing out needs a connection to the tracker.
+
+### Running the tracker somewhere else for the move
+
+If the server itself has to move, you can run the tracker temporarily on another
+machine, such as a small cloud server, and move it back afterwards:
+
+1. **Before printing labels**, choose an address that can follow the tracker,
+   such as a name on your VPN or a DNS name you control, and set it as
+   **Public URL**. Labels and NFC tags contain this address, so if it changes,
+   every label needs reprinting (the tracker flags them all).
+2. Start the same image on the other machine (see the Docker Compose or
+   `docker run` steps above). As at home, **don't open port 5639 to the
+   internet**: reach it only through a VPN such as WireGuard or Tailscale.
+3. At home, **Export backup → Boxes and photos (.zip)**. On the other machine,
+   sign in and **Import backup** with that file.
+4. Point the address at the other machine and stop the tracker at home.
+5. After the move, do the same in reverse: export from the other machine,
+   import at home, and point the address back.
 
 ## Photos
 
