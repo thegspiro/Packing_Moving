@@ -135,7 +135,13 @@
   .status { font-size: .85rem; color: var(--danger); }
 
   /* Phones: show each box as a stacked card instead of a table row that runs off the screen. */
+  .form-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #formToggle, #formOpenBtn { display: none; }
   @media (max-width: 640px) {
+    /* Phones: the Add box form folds away behind one button so the box list is near the top. */
+    #formToggle { display: inline-block; }
+    .form-card.collapsed .form-head, .form-card.collapsed #boxForm { display: none; }
+    .form-card.collapsed #formOpenBtn { display: block; width: 100%; padding: 12px; font-size: 1rem; }
     main { padding: 12px; }
     table, table tbody { display: block; }
     table thead {
@@ -331,8 +337,12 @@
     </div>
   </details>
 
-  <section class="card" aria-labelledby="formTitle">
-    <h2 id="formTitle">Add box</h2>
+  <section class="card form-card collapsed" id="formCard" aria-labelledby="formTitle">
+    <div class="form-head">
+      <h2 id="formTitle">Add box</h2>
+      <button type="button" class="small" id="formToggle" aria-controls="boxForm" aria-expanded="false">Close</button>
+    </div>
+    <button type="button" class="primary" id="formOpenBtn" aria-controls="boxForm">+ Add box</button>
     <form id="boxForm" autocomplete="off">
       <input type="hidden" id="boxId">
       <input type="hidden" id="boxRev">
@@ -451,6 +461,22 @@
     <div class="bv-moved" id="bvMoved" role="status"></div>
   </div>
   <div class="bv-section">
+    <h4>Scan mode</h4>
+    <div id="bvScanOff">
+      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
+        Turns itself off after 12 hours.</div>
+      <div class="bv-move-other">
+        <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
+               aria-label="Move every scanned box to">
+        <button type="button" id="bvScanStart">Start</button>
+      </div>
+    </div>
+    <div id="bvScanOn" hidden>
+      <div id="bvScanStatus"></div>
+      <button type="button" class="bv-add-photo" id="bvScanStop">Stop scan mode</button>
+    </div>
+  </div>
+  <div class="bv-section">
     <h4 id="bvContentsTitle">Contents</h4>
     <ul id="bvContents"></ul>
   </div>
@@ -472,22 +498,6 @@
       <button type="button" id="bvCopyLink">Copy link</button>
     </div>
     <div class="hint bv-link-status" id="bvLinkStatus" role="status"></div>
-  </div>
-  <div class="bv-section">
-    <h4>Scan mode</h4>
-    <div id="bvScanOff">
-      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
-        Turns itself off after 12 hours.</div>
-      <div class="bv-move-other">
-        <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
-               aria-label="Move every scanned box to">
-        <button type="button" id="bvScanStart">Start</button>
-      </div>
-    </div>
-    <div id="bvScanOn" hidden>
-      <div id="bvScanStatus"></div>
-      <button type="button" class="bv-add-photo" id="bvScanStop">Stop scan mode</button>
-    </div>
   </div>
   <div class="actions">
     <button type="button" id="bvEdit">Edit</button>
@@ -887,7 +897,19 @@
     return null;
   }
 
+  var formOpenedByEdit = false; // the form was folded away (phones) before Edit opened it
+
+  function setFormCollapsed(collapsed) {
+    $("formCard").classList.toggle("collapsed", collapsed);
+    $("formToggle").setAttribute("aria-expanded", String(!collapsed));
+    $("formOpenBtn").setAttribute("aria-expanded", String(!collapsed));
+  }
+
   function resetForm() {
+    if (formOpenedByEdit) {
+      formOpenedByEdit = false;
+      setFormCollapsed(true);
+    }
     $("boxForm").reset();
     $("boxId").value = "";
     $("boxRev").value = "";
@@ -915,6 +937,10 @@
     $("formTitle").textContent = "Edit box " + box.number;
     $("saveBtn").textContent = "Save changes";
     $("cancelEditBtn").hidden = false;
+    if ($("formCard").classList.contains("collapsed")) {
+      formOpenedByEdit = true;
+      setFormCollapsed(false);
+    }
     $("boxContents").focus();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -2009,6 +2035,15 @@
     submitForm().then(function (box) { if (box) printLabels([box]); });
   });
   $("cancelEditBtn").addEventListener("click", resetForm);
+  $("formOpenBtn").addEventListener("click", function () {
+    setFormCollapsed(false);
+    $("boxRoom").focus();
+  });
+  $("formToggle").addEventListener("click", function () {
+    if ($("boxId").value) resetForm(); // closing mid-edit cancels the edit
+    formOpenedByEdit = false;
+    setFormCollapsed(true);
+  });
   $("mdDestination").value = prefGet(MD_DEST_KEY) || "New apartment";
   $("movingDay").open = prefGet(MD_OPEN_KEY) === "1";
   $("mdDestination").addEventListener("input", renderMovingDay);

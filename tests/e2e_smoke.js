@@ -57,6 +57,8 @@ function check(cond, msg) {
   check(alerts.some(a => a.includes('Copy them to the server')), 'offered to copy old browser boxes');
   check(alerts.some(a => a.includes('Copied 2 box(es)')), 'old browser boxes copied to server');
   check(await page.inputValue('#boxNumber') === '3', 'next box number auto-filled');
+  check(await page.isVisible('#boxForm') && await page.isHidden('#formOpenBtn') && await page.isHidden('#formToggle'),
+        'desktop: Add box form always shown');
 
   // Add a box with the new fields.
   await page.fill('#boxRoom', 'Kitchen');
@@ -215,6 +217,27 @@ function check(cond, msg) {
   });
   check(phoneLayout.pageWidth <= phoneLayout.vw && phoneLayout.offScreen.length === 0,
         'box list fits a phone screen (' + JSON.stringify(phoneLayout) + ')');
+
+  // Phones: the Add box form folds away so the box list is on the first screen.
+  await phone.click('#bvClose');
+  const folded = await phone.evaluate(() => ({
+    listTop: Math.round(document.getElementById('listTitle').getBoundingClientRect().top + window.scrollY),
+    screen: window.innerHeight, formShown: !!document.getElementById('boxForm').offsetParent }));
+  check(!folded.formShown && folded.listTop < folded.screen,
+        'phone: form folded away, box list on the first screen (' + JSON.stringify(folded) + ')');
+  await phone.click('#formOpenBtn');
+  check(await phone.isVisible('#boxForm') && await phone.isVisible('#formToggle') && await phone.isHidden('#formOpenBtn'),
+        'phone: + Add box opens the form');
+  await phone.click('#formToggle');
+  check(await phone.isHidden('#boxForm') && await phone.isVisible('#formOpenBtn'), 'phone: Close folds the form away');
+  await phone.click('#boxTable tr:first-child button:has-text("Edit")');
+  check(await phone.isVisible('#boxForm') && (await phone.textContent('#formTitle')).startsWith('Edit box'),
+        'phone: Edit opens the form');
+  await phone.click('#cancelEditBtn');
+  check(await phone.isHidden('#boxForm'), 'phone: after Cancel edit the form folds away again');
+  const sectionOrder = await phone.$$eval('#boxDialog .bv-section h4', hs => hs.map(h => h.textContent.replace(/ \(\d+\)$/, '')));
+  check(sectionOrder.slice(0, 2).join('|') === 'Move to|Scan mode' && sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
+        'box view: Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
 
   // Unknown box link.
   await page.evaluate(() => { window.location.hash = 'box=no-such-box'; });
