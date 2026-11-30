@@ -187,11 +187,22 @@ Database changes are applied automatically on start. If you go back to an older
 version after the database was upgraded, the container refuses to start rather
 than risk your data; restore a backup or reinstall the newer version.
 
-### Going back to the version before photos
+### Going back to an older version
 
-The photos update adds a table to the database. To go back to the previous
-version anyway, **export a backup first**, stop the tracker, then remove the
-photos table (this **deletes all photos**; boxes are kept):
+Two updates have changed the database: photos (database version 2) and label
+reprint flags (version 3). To go back to a version from before them anyway,
+**export a backup first** and stop the tracker. Then undo the changes, newest
+first, until you reach the version you want.
+
+**Before reprint flags** (version 3 to 2): this removes the record of which
+labels need printing; boxes and photos are kept.
+
+```bash
+docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('ALTER TABLE boxes DROP COLUMN content_rev; ALTER TABLE boxes DROP COLUMN label_rev; ALTER TABLE boxes DROP COLUMN label_url; ALTER TABLE boxes DROP COLUMN label_printed; PRAGMA user_version = 2;'); c.close()"
+```
+
+**Before photos** (version 2 to 1, after the step above): this **deletes all
+photos**; boxes are kept.
 
 ```bash
 docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('DROP INDEX IF EXISTS photos_box_id; DROP TABLE IF EXISTS photos; PRAGMA user_version = 1; VACUUM;'); c.close()"
@@ -206,6 +217,19 @@ Each Print button asks for the label size and number of copies (1–4). In the
 browser's print window, choose the paper size that matches your roll, set
 Margins to **None** and Scale to **Default/100%**. The printer must offer that
 paper size — for a wireless Rollo, add custom sizes in the Rollo app.
+
+### Reprinting labels
+
+When the print window closes, the tracker asks whether the labels printed OK.
+Answer **OK** to record them as printed, or **Cancel** if printing failed.
+
+A box is tagged **NOT PRINTED** until its label has been printed, and
+**REPRINT LABEL** once anything printed on the label changes: its number,
+room, location (so every move), contents, notes or Fragile / Open first. A
+change to `PUBLIC_URL` also flags every label, because their QR codes point to
+the old address. Boxes that existed before this was added start out as up to
+date. To catch up, choose **Show → Label needs printing** in the box list, tick
+**Select all shown** and click **Print selected labels**.
 
 ## QR codes
 

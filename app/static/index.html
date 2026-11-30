@@ -92,6 +92,7 @@
     margin: 2px 0 0 4px; vertical-align: middle;
   }
   .tag.first { background: #dbeafe; color: #1e40af; }
+  .tag.label { background: #fef3c7; color: #92400e; }
   .empty { text-align: center; color: var(--muted); padding: 30px 0; }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   #importFile { display: none; }
@@ -1083,7 +1084,8 @@
   // Choices in the "Show" filter: each picks the boxes it shows.
   var SHOW_FILTERS = [
     { value: "openFirst", label: "Open first", test: function (b) { return b.openFirst; } },
-    { value: "fragile", label: "Fragile", test: function (b) { return b.fragile; } }
+    { value: "fragile", label: "Fragile", test: function (b) { return b.fragile; } },
+    { value: "labels", label: "Label needs printing", test: labelNeedsPrinting }
   ];
 
   function showFilterTest(value) {
@@ -1111,6 +1113,9 @@
   function render() {
     renderFilters();
     var shown = filteredBoxes();
+    // Keep ticked boxes ticked when the list is redrawn, e.g. after a refresh in the background.
+    var ticked = {};
+    selectedIds().forEach(function (id) { ticked[id] = true; });
     var tbody = $("boxTable");
     tbody.textContent = "";
 
@@ -1120,6 +1125,7 @@
       var tdSel = el("td");
       var cb = el("input", { type: "checkbox", className: "row-select" });
       cb.value = b.id;
+      cb.checked = !!ticked[b.id];
       cb.setAttribute("aria-label", "Select box " + b.number);
       tdSel.appendChild(cb);
       tr.appendChild(tdSel);
@@ -1127,6 +1133,7 @@
       var tdNum = el("td", { className: "num", text: "#" + b.number });
       if (b.fragile) tdNum.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
       if (b.openFirst) tdNum.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
+      appendLabelTag(tdNum, b);
       tr.appendChild(tdNum);
 
       tr.appendChild(b.room ? el("td", { text: b.room }) : el("td", { className: "muted", text: "—" }));
@@ -1161,7 +1168,7 @@
 
     $("emptyMsg").hidden = shown.length > 0;
     $("emptyMsg").textContent = boxes.length ? "No boxes match." : "No boxes yet. Add your first box on the left.";
-    $("selectAll").checked = false;
+    $("selectAll").checked = shown.length > 0 && shown.every(function (b) { return ticked[b.id]; });
 
     var itemCount = boxes.reduce(function (s, b) { return s + b.contents.length; }, 0);
     $("stats").textContent = boxes.length + " box(es), " + itemCount + " item(s) total" +
@@ -1328,6 +1335,10 @@
       })
       .catch(reportError)
       .then(function () { $("bvScanUndo").disabled = false; });
+  }
+
+  function clearTicks() {
+    document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = false; });
   }
 
   function selectedIds() {
@@ -1562,7 +1573,37 @@
       }
     }
     area.classList.remove("measuring");
+    labelsJustPrinted = list.map(function (b) { return b.id; });
     window.print();
+  }
+
+  // ---------- Label reprint flags ----------
+  // The server works out labelStatus: "never" printed, "outdated" (something printed on it
+  // changed since), or "current".
+  function labelNeedsPrinting(b) {
+    return b.labelStatus === "never" || b.labelStatus === "outdated";
+  }
+
+  function appendLabelTag(parent, box) {
+    if (box.labelStatus === "outdated") {
+      parent.appendChild(el("span", { className: "tag label", text: "REPRINT LABEL" }));
+    } else if (box.labelStatus === "never") {
+      parent.appendChild(el("span", { className: "tag label", text: "NOT PRINTED" }));
+    }
+  }
+
+  var labelsJustPrinted = []; // ids of boxes whose labels were sent to the print window
+
+  // Browsers don't say whether the labels actually printed, so ask.
+  function askLabelsPrinted(ids) {
+    var first = findBox(ids[0]);
+    var what = ids.length === 1 ? "the label for box " + (first ? first.number : "") : "the labels for " + ids.length + " boxes";
+    if (!confirm("Did " + what + " print OK?\n\nOK marks " + (ids.length === 1 ? "it" : "them") +
+                 " as printed. Cancel if printing failed or was cancelled, and " +
+                 (ids.length === 1 ? "it stays" : "they stay") + " on the list of labels to print.")) return;
+    api("POST", "/api/boxes/labels", { ids: ids })
+      .then(loadBoxes)
+      .catch(reportError);
   }
 
   var pendingPrint = [];
@@ -1609,7 +1650,13 @@
     setTimeout(function () { printAtSize(list, sizeKey, copies); }, 50);
   });
 
-  window.addEventListener("afterprint", function () { $("printArea").textContent = ""; });
+  window.addEventListener("afterprint", function () {
+    $("printArea").textContent = "";
+    var ids = labelsJustPrinted;
+    labelsJustPrinted = [];
+    // Let the print window finish closing before asking.
+    if (ids.length) setTimeout(function () { askLabelsPrinted(ids); }, 0);
+  });
 
   // ---------- Box view (opened by scanning a label's QR code) ----------
   var viewedBoxId = null;
@@ -1653,6 +1700,7 @@
     badges.textContent = "";
     if (box.openFirst) badges.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
     if (box.fragile) badges.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
+    appendLabelTag(badges, box);
     $("bvRoom").textContent = box.room ? "Goes to: " + box.room : "No room set";
     $("bvLocation").textContent = "Now at: " + box.location;
 
@@ -2093,6 +2141,7 @@
     api("POST", "/api/boxes/move", { ids: ids, location: loc })
       .then(function () {
         $("bulkLocation").value = "";
+        clearTicks();
         return loadBoxes();
       })
       .catch(reportError);

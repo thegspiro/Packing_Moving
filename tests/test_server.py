@@ -580,7 +580,129 @@ class FullBackupTests(PhotoTestCase):
         self.assertEqual(self.box_photos(3), [])
 
 
+class LabelTests(ServerTestCase):
+    """A label needs (re)printing when it was never printed or anything printed on it changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+
+    def status(self, number=1):
+        _, data = self.request("GET", "/api/boxes")
+        return next(b for b in data["boxes"] if b["number"] == number)["labelStatus"]
+
+    def printed(self, *ids):
+        return self.request("POST", "/api/boxes/labels", {"ids": list(ids)})
+
+    def test_new_box_is_not_printed_until_recorded(self):
+        box = self.add_box(1)[1]["box"]
+        self.assertEqual((box["labelStatus"], box["labelPrinted"]), ("never", ""))
+        res, data = self.printed(box["id"])
+        self.assertEqual((res.status, data), (200, {"recorded": 1}))
+        _, listed = self.request("GET", "/api/boxes")
+        self.assertEqual(listed["boxes"][0]["labelStatus"], "current")
+        self.assertTrue(listed["boxes"][0]["labelPrinted"])
+
+    def test_printed_changes_make_the_label_outdated(self):
+        box = self.add_box(1, room="Kitchen")[1]["box"]
+        self.printed(box["id"])
+        path = "/api/boxes/" + box["id"]
+        # Saving without changing anything printed keeps it current, even though rev goes up.
+        res, data = self.request("PUT", path, {"number": 1, "location": "Old apartment", "room": "Kitchen",
+                                               "contents": ["Plates"], "rev": 1})
+        self.assertEqual((res.status, data["box"]["rev"], data["box"]["labelStatus"]), (200, 2, "current"))
+        for change in ({"contents": ["Plates", "Cups"]}, {"room": "Office"}, {"notes": "Heavy"},
+                       {"fragile": True}, {"openFirst": True}, {"number": 7}, {"location": "Garage"}):
+            self.printed(box["id"])
+            _, data = self.request("GET", "/api/boxes")
+            current = data["boxes"][0]
+            body = {k: current[k] for k in server.LABEL_FIELDS}
+            body.update(change)
+            body["rev"] = current["rev"]
+            res, data = self.request("PUT", path, body)
+            self.assertEqual((res.status, data["box"]["labelStatus"]), (200, "outdated"), change)
+
+    def test_moves_count_only_when_the_place_changes(self):
+        box = self.add_box(1)[1]["box"]
+        self.printed(box["id"])
+        self.request("POST", "/api/boxes/move", {"ids": [box["id"]], "location": "Old apartment"})
+        self.assertEqual(self.status(), "current")
+        self.request("POST", "/api/boxes/move", {"ids": [box["id"]], "location": "Truck"})
+        self.assertEqual(self.status(), "outdated")
+        self.printed(box["id"])
+        self.assertEqual(self.status(), "current")
+
+    def test_photos_do_not_affect_the_label(self):
+        box = self.add_box(1)[1]["box"]
+        self.printed(box["id"])
+        self.request("POST", "/api/boxes/%s/photos" % box["id"], raw_body=JPEG,
+                     headers={"Content-Type": "image/jpeg"})
+        self.assertEqual(self.status(), "current")
+
+    def test_changing_public_url_makes_printed_labels_outdated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "tracker.db")
+            store = server.Store(db, "http://192.168.1.50:5639")
+            box = store.create_box({"number": 1, "location": "Truck", "room": "", "contents": [],
+                                    "notes": "", "fragile": False, "openFirst": False})
+            self.assertEqual(store.mark_labels_printed([box["id"]]), 1)
+            self.assertEqual(store.list_boxes()[0]["labelStatus"], "current")
+            self.assertEqual(server.Store(db, "https://tracker.example.ts.net").list_boxes()[0]["labelStatus"],
+                             "outdated")
+            self.assertEqual(server.Store(db, "http://192.168.1.50:5639").list_boxes()[0]["labelStatus"],
+                             "current")
+
+    def test_labels_endpoint_checks(self):
+        box = self.add_box(1)[1]["box"]
+        for body in ({"ids": []}, {"ids": "x"}, {"ids": ["bad id!"]}, {}, []):
+            self.assertEqual(self.request("POST", "/api/boxes/labels", body)[0].status, 400, body)
+        self.assertEqual(self.request("POST", "/api/boxes/labels", {"ids": [box["id"]]},
+                                      headers={"X-Requested-With": ""})[0].status, 403)
+        self.assertEqual(self.printed("no-such-box")[1], {"recorded": 0})
+        self.assertEqual(self.status(), "never")
+        self.cookie = None
+        self.assertEqual(self.printed(box["id"])[0].status, 401)
+
+    def test_backups_keep_label_status(self):
+        boxes = [{"id": "a", "number": 1, "location": "X", "labelStatus": "never"},
+                 {"id": "b", "number": 2, "location": "X", "labelStatus": "outdated"},
+                 {"id": "c", "number": 3, "location": "X", "labelStatus": "current"},
+                 {"id": "d", "number": 4, "location": "X"},
+                 {"id": "e", "number": 5, "location": "X", "labelStatus": "something else"}]
+        self.request("POST", "/api/import", {"boxes": boxes})
+        expected = ["never", "outdated", "current", "current", "current"]
+        self.assertEqual([self.status(n) for n in range(1, 6)], expected)
+        _, exported = self.request("GET", "/api/export")
+        self.assertEqual([b["labelStatus"] for b in exported["boxes"]], expected)
+        self.request("POST", "/api/import", exported)
+        self.assertEqual([self.status(n) for n in range(1, 6)], expected)
+        _, zipped = self.request_bytes("GET", "/api/export/full")
+        res, _ = self.request("POST", "/api/import/full", raw_body=zipped,
+                              headers={"Content-Type": "application/zip"})
+        self.assertEqual(res.status, 200)
+        self.assertEqual([self.status(n) for n in range(1, 6)], expected)
+
+
 class PersistenceTests(unittest.TestCase):
+    def test_upgrades_version_2_database_labels_start_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "tracker.db")
+            conn = sqlite3.connect(db)
+            conn.executescript(server.MIGRATIONS[0] + server.MIGRATIONS[1] + "PRAGMA user_version = 2;")
+            conn.execute("INSERT INTO boxes (id, number, location, room, contents, notes, fragile, "
+                         "open_first, rev, updated) VALUES ('old-box', 4, 'Truck', '', '[]', '', 0, 0, 9, "
+                         "'2026-01-01T00:00:00+00:00')")
+            conn.commit()
+            conn.close()
+            store = server.Store(db, "http://192.168.1.50:5639")
+            box = store.list_boxes()[0]
+            self.assertEqual((box["number"], box["rev"], box["labelStatus"]), (4, 9, "current"))
+            store.move_boxes(["old-box"], "New apartment")
+            self.assertEqual(store.list_boxes()[0]["labelStatus"], "outdated")
+            conn = sqlite3.connect(db)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            conn.close()
+
     def test_upgrades_version_1_database_keeping_boxes(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "tracker.db")
@@ -596,9 +718,10 @@ class PersistenceTests(unittest.TestCase):
             self.assertEqual(store.list_boxes(), [{
                 "id": "old-box", "number": 7, "location": "Truck", "room": "Office",
                 "contents": ["Files"], "notes": "Heavy", "fragile": True, "openFirst": False,
-                "rev": 3, "updated": "2026-01-01T00:00:00+00:00", "photos": []}])
+                "rev": 3, "updated": "2026-01-01T00:00:00+00:00", "photos": [],
+                "labelStatus": "current", "labelPrinted": ""}])
             conn = sqlite3.connect(db)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], len(server.MIGRATIONS))
             self.assertIsNotNone(conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'photos'").fetchone())
             conn.close()

@@ -28,7 +28,11 @@ function check(cond, msg) {
   const pageErrors = [];
   const alerts = [];
   page.on('pageerror', e => pageErrors.push(e.message));
-  page.on('dialog', d => { alerts.push(d.type() + ': ' + d.message()); d.accept(); });
+  let dismissNextConfirm = false; // set to answer the next confirm() with Cancel
+  page.on('dialog', d => {
+    alerts.push(d.type() + ': ' + d.message());
+    if (dismissNextConfirm && d.type() === 'confirm') { dismissNextConfirm = false; d.dismiss(); } else d.accept();
+  });
 
   // Seed boxes as the old browser-only version would have saved them, before the page script runs.
   await page.addInitScript(() => {
@@ -124,6 +128,14 @@ function check(cond, msg) {
   check(alerts.some(a => a.includes('changed on another device')), 'stale edit rejected instead of overwriting');
   await page.click('#cancelEditBtn');
 
+  // Ticked boxes stay ticked when the list refreshes.
+  await page.check('#boxTable tr:nth-child(2) .row-select');
+  await page.click('#refreshBtn');
+  await page.waitForTimeout(300);
+  check(await page.isChecked('#boxTable tr:nth-child(2) .row-select') &&
+        !(await page.isChecked('#boxTable tr:nth-child(1) .row-select')), 'ticked boxes stay ticked after a refresh');
+  await page.uncheck('#boxTable tr:nth-child(2) .row-select');
+
   // Bulk move.
   await page.check('#selectAll');
   await page.fill('#bulkLocation', 'New apartment');
@@ -131,6 +143,7 @@ function check(cond, msg) {
   await page.waitForFunction(() =>
     [...document.querySelectorAll('#boxTable tr td:nth-child(4)')].every(td => td.textContent === 'New apartment'));
   check(true, 'bulk move updated every box');
+  check((await page.$$('#boxTable .row-select:checked')).length === 0, 'ticks are cleared after a bulk move');
 
   // Data is on the server: a fresh browser context (no localStorage) sees it after signing in.
   const page2 = await (await browser.newContext()).newPage();
@@ -500,6 +513,44 @@ function check(cond, msg) {
         'scan banner and moving-day panel fit a phone screen');
   await phone.screenshot({ path: path.join(OUT_DIR, 'phone-moving-day.png') });
   await phone.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+
+  // ---------- Label reprint flags ----------
+  await page.evaluate(() => { window.print = () => {}; }); // the page was reloaded during the scan-mode checks
+  const printWindowClosed = () => page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  const row60 = '#boxTable tr:has-text("#60")';
+  await page.fill('#boxNumber', '60');
+  await page.fill('#boxLocation', 'Old apartment');
+  await page.fill('#boxContents', 'Lamp');
+  await page.click('#saveBtn');
+  await page.waitForSelector(row60);
+  check((await page.textContent(row60)).includes('NOT PRINTED'), 'a new box shows NOT PRINTED');
+  await page.click(row60 + ' button:has-text("Print")');
+  await page.check('input[name="labelSize"][value="2x1"]');
+  await page.click('#sizeDialog button[value="print"]');
+  await page.waitForTimeout(150);
+  await printWindowClosed();
+  await page.waitForFunction(() => !document.querySelector('#boxTable').textContent.includes('NOT PRINTED') ||
+    ![...document.querySelectorAll('#boxTable tr')].find(tr => tr.textContent.includes('#60')).textContent.includes('NOT PRINTED'));
+  check(alerts.some(a => a.includes('Did the label for box 60 print OK?')), 'after printing, asks whether the label printed');
+  check(!(await page.textContent(row60)).includes('NOT PRINTED'), 'answering OK records the label as printed');
+  const id60 = await page.evaluate(async () => (await (await fetch('/api/boxes')).json()).boxes.find(b => b.number === 60).id);
+  await page.evaluate(id => fetch('/api/boxes/move', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'packing-tracker' },
+    body: JSON.stringify({ ids: [id], location: 'Truck' }) }), id60);
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => [...document.querySelectorAll('#boxTable tr')]
+    .some(tr => tr.textContent.includes('#60') && tr.textContent.includes('REPRINT LABEL')));
+  check(true, 'moving the box flags its label for reprinting');
+  await page.selectOption('#showFilter', 'labels');
+  check((await page.textContent('#boxTable')).includes('#60'), 'Show: Label needs printing lists it');
+  dismissNextConfirm = true;
+  await page.click(row60 + ' button:has-text("Print")');
+  await page.click('#sizeDialog button[value="print"]');
+  await page.waitForTimeout(150);
+  await printWindowClosed();
+  await page.waitForTimeout(300);
+  check((await page.textContent(row60)).includes('REPRINT LABEL'), 'answering Cancel leaves the label flagged');
+  await page.selectOption('#showFilter', '');
 
   // Sign out.
   await page.click('#logoutBtn');
