@@ -782,6 +782,15 @@ class QrSupportTests(ServerTestCase):
         self.assertEqual(res.status, 200)
         self.assertIn("text/javascript", res.getheader("Content-Type"))
 
+    def test_service_worker_served_without_login(self):
+        # Browsers fetch the service worker on their own, without the page's request header.
+        res, body = self.request_bytes("GET", "/sw.js", headers={"X-Requested-With": ""}, cookie=False)
+        self.assertEqual(res.status, 200)
+        self.assertIn("text/javascript", res.getheader("Content-Type"))
+        self.assertEqual(res.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertIn(b"caches.open", body)
+        self.assertNotIn(b"/api/", body.split(b"function cacheKey")[1].split(b"}")[0])
+
     def test_only_listed_static_files_served(self):
         for path in ["/THIRD_PARTY_LICENSES.md", "/server.py", "/../server.py", "/static/qrcode.js"]:
             res, _ = self.request("GET", path)

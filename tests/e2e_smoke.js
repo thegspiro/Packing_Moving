@@ -552,6 +552,99 @@ function check(cond, msg) {
   check((await page.textContent(row60)).includes('REPRINT LABEL'), 'answering Cancel leaves the label flagged');
   await page.selectOption('#showFilter', '');
 
+  // ---------- Moving day without the server ----------
+  // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
+  // would over HTTPS. Boxes now: 1, 2, 1024 at New apartment; 3 at Garage; 50, 60 at Truck.
+  const offCtx = await browser.newContext({ viewport: { width: 1300, height: 900 } });
+  const watch = p => {
+    p.on('pageerror', e => pageErrors.push(e.message));
+    p.on('dialog', d => { alerts.push(d.type() + ': ' + d.message()); d.accept(); });
+    return p;
+  };
+  const off = watch(await offCtx.newPage());
+  await off.goto(BASE_URL);
+  await off.fill('#loginPassword', PASSWORD);
+  await off.click('#loginBtn');
+  await off.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 6);
+  await off.evaluate(() => navigator.serviceWorker.ready);
+  await off.reload();
+  await off.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 6);
+  check(await off.evaluate(() => !!navigator.serviceWorker.controller), 'service worker keeps a copy of the page');
+
+  // Printable checklist.
+  await off.evaluate(() => { window.print = () => { window.__printed = true; }; });
+  await off.click('#movingDay summary');
+  await off.click('#mdPrintChecklist');
+  const sheet = await off.evaluate(() => ({
+    rows: document.querySelectorAll('#printArea .checklist tr').length - document.querySelectorAll('#printArea .checklist table').length,
+    groups: [...document.querySelectorAll('#printArea .checklist h2')].map(h => h.textContent),
+    pageSize: document.getElementById('pageSizeStyle').textContent, printed: window.__printed }));
+  check(sheet.printed && sheet.rows === 6 && sheet.pageSize.includes('size: auto'),
+        'Print checklist lists every box on regular paper (' + sheet.rows + ' rows)');
+  check(sheet.groups.includes('Kitchen (1)') && sheet.groups.includes('No room set (4)'),
+        'checklist is grouped by room (' + sheet.groups.join(', ') + ')');
+  const labelQuestions = alerts.filter(a => a.includes('print OK?')).length;
+  await off.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  await off.waitForTimeout(200);
+  check(alerts.filter(a => a.includes('print OK?')).length === labelQuestions, 'printing the checklist does not ask about labels');
+
+  // A move in an open page with no connection is saved on the device.
+  await offCtx.setOffline(true);
+  await off.click('#boxTable tr:nth-child(2) button:has-text("View")');
+  await off.waitForSelector('#boxDialog[open]');
+  await off.fill('#bvMoveOther', 'Garage');
+  await off.click('#bvMoveOtherBtn');
+  await off.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
+  check((await off.textContent('#bvLocation')) === 'Now at: Garage', 'offline: a move shows straight away');
+  check((await off.textContent('#offlineBannerText')).includes("1 move saved on this device hasn't been sent"),
+        'offline: the banner counts the saved move');
+  check((await boxById(ids[2])).location === 'New apartment', 'offline: the server is unchanged until it can be reached');
+  await off.click('#bvMoveButtons button:has-text("New apartment")');
+  await off.waitForFunction(() => document.getElementById('offlineBanner').hidden);
+  check(true, 'offline: moving a box back where it was cancels its saved move');
+  await off.fill('#bvMoveOther', 'Garage');
+  await off.click('#bvMoveOtherBtn');
+  await off.waitForFunction(() => !document.getElementById('offlineBanner').hidden);
+  await off.click('#bvClose');
+
+  // A scanned label opens a new tab: with no connection the saved page and boxes are used.
+  await off.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Truck', until: Date.now() + 60000 })));
+  const scanTab = watch(await offCtx.newPage());
+  await scanTab.goto(BASE_URL + '/#box=' + ids[1024]);
+  await scanTab.waitForSelector('#boxDialog[open]');
+  check((await scanTab.textContent('#bvTitle')) === 'Box 1024', 'offline: a scanned label opens from the saved copy');
+  check((await scanTab.textContent('#offlineBannerText')).includes("Can't reach the tracker"),
+        'offline: the page says it is showing saved boxes');
+  await scanTab.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('saved on this device'));
+  check((await scanTab.textContent('#bvScanText')).startsWith('✓ Moved to Truck'), 'offline: scan mode saves the move');
+  await scanTab.click('#bvClose');
+  await scanTab.click('#logoutBtn');
+  check(alerts.some(a => a.includes('Signing out needs a connection')), 'offline: Sign out explains it needs a connection');
+
+  // Back online: the saved moves are sent (the last move sent wins). Every tab shares them, so
+  // close the first tab to have this one send them.
+  await off.close();
+  await offCtx.setOffline(false);
+  await scanTab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 2 saved moves'));
+  check((await boxById(ids[2])).location === 'Garage' && (await boxById(ids[1024])).location === 'Truck',
+        'back online: both saved moves reach the server');
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+        'back online: nothing is left waiting to send');
+  await scanTab.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+  if (await scanTab.evaluate(() => document.getElementById('boxDialog').open)) await scanTab.click('#bvClose');
+  await scanTab.click('#logoutBtn');
+  await scanTab.waitForSelector('#loginView:not([hidden])');
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.offlineCopy') === null),
+        'Sign out removes the saved copy of the boxes');
+  await offCtx.setOffline(true);
+  const afterSignOut = watch(await offCtx.newPage());
+  await afterSignOut.goto(BASE_URL + '/#box=' + ids[1]);
+  await afterSignOut.waitForSelector('#loginView:not([hidden])');
+  check(await afterSignOut.isHidden('#appMain'), 'after Sign out, nothing is shown without a connection');
+  await offCtx.close();
+
   // Sign out.
   await page.click('#logoutBtn');
   await page.waitForSelector('#loginView:not([hidden])');
