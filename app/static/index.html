@@ -113,6 +113,23 @@
   }
   .photo-remove:hover { background: rgba(0, 0, 0, .85); }
   #formAddPhotoBtn { margin-top: 8px; }
+
+  /* Moving day panel and scan mode */
+  .moving-day { grid-column: 1 / -1; }
+  .moving-day summary { cursor: pointer; font-weight: 700; font-size: 1.1rem; }
+  .moving-day .md-summary { font-weight: 400; font-size: .95rem; color: var(--muted); }
+  .moving-day .md-body { margin-top: 6px; }
+  .moving-day #mdDestination { max-width: 320px; }
+  .moving-day progress { display: block; width: 100%; height: 14px; margin-top: 12px; }
+  .md-count { margin-top: 6px; font-size: .95rem; }
+  .md-group h3 {
+    margin: 12px 0 6px; font-size: .8rem; text-transform: uppercase; color: var(--muted); letter-spacing: .03em;
+  }
+  .md-boxes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .scan-banner {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 20px; background: #fef3c7; border-bottom: 1px solid #f59e0b; font-weight: 600;
+  }
   #loginView { max-width: 360px; margin: 80px auto; }
   .error { color: var(--danger); font-size: .88rem; margin-top: 10px; }
   .status { font-size: .85rem; color: var(--danger); }
@@ -241,6 +258,11 @@
   #boxDialog h3:focus { outline: none; }
 
   #boxDialog .bv-add-photo { margin-top: 8px; }
+  #boxDialog .scan-result {
+    margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #ecfdf3; border: 1px solid #6ce9a6;
+  }
+  #boxDialog .scan-result-text { font-size: 1.15rem; font-weight: 700; color: #067647; }
+  #boxDialog .scan-result button { margin-top: 8px; }
 
   /* Photo viewer */
   dialog#photoDialog {
@@ -263,7 +285,7 @@
   @media print {
     html, body { background: #fff; margin: 0; padding: 0; }
     dialog { display: none !important; }
-    header, main, #loginView { display: none !important; }
+    header, main, #loginView, #scanBanner { display: none !important; }
     #printArea { display: block; }
   }
 </style>
@@ -292,7 +314,23 @@
   </div>
 </header>
 
+<div class="scan-banner" id="scanBanner" hidden>
+  <span id="scanBannerText" role="status"></span>
+  <button type="button" class="small" id="scanBannerStop">Stop scan mode</button>
+</div>
+
 <main id="appMain" hidden>
+  <details class="card moving-day" id="movingDay">
+    <summary>Moving day <span class="md-summary" id="mdSummary"></span></summary>
+    <div class="md-body">
+      <label for="mdDestination">Track boxes going to</label>
+      <input type="text" id="mdDestination" list="locationList" maxlength="60" placeholder="e.g. New apartment">
+      <progress id="mdProgress" max="1" value="0" aria-label="Boxes at the destination"></progress>
+      <div class="md-count" id="mdCount"></div>
+      <div id="mdMissing"></div>
+    </div>
+  </details>
+
   <section class="card" aria-labelledby="formTitle">
     <h2 id="formTitle">Add box</h2>
     <form id="boxForm" autocomplete="off">
@@ -397,6 +435,11 @@
   <div id="bvBadges"></div>
   <div class="bv-room" id="bvRoom"></div>
   <div class="bv-location" id="bvLocation"></div>
+  <div class="scan-result" id="bvScanResult" role="status" hidden>
+    <div class="scan-result-text" id="bvScanText"></div>
+    <div class="hint" id="bvScanProgress"></div>
+    <button type="button" id="bvScanUndo">Undo</button>
+  </div>
   <div class="bv-section">
     <h4>Move to</h4>
     <div class="bv-move" id="bvMoveButtons"></div>
@@ -428,6 +471,22 @@
       <button type="button" id="bvCopyLink">Copy link</button>
     </div>
     <div class="hint bv-link-status" id="bvLinkStatus" role="status"></div>
+  </div>
+  <div class="bv-section">
+    <h4>Scan mode</h4>
+    <div id="bvScanOff">
+      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
+        Turns itself off after 12 hours.</div>
+      <div class="bv-move-other">
+        <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
+               aria-label="Move every scanned box to">
+        <button type="button" id="bvScanStart">Start</button>
+      </div>
+    </div>
+    <div id="bvScanOn" hidden>
+      <div id="bvScanStatus"></div>
+      <button type="button" class="bv-add-photo" id="bvScanStop">Stop scan mode</button>
+    </div>
   </div>
   <div class="actions">
     <button type="button" id="bvEdit">Edit</button>
@@ -477,6 +536,10 @@
   var MIGRATION_DONE_KEY = "packingTracker.copiedToServer";
   var SIZE_KEY = "packingTracker.labelSize";
   var COPIES_KEY = "packingTracker.labelCopies";
+  var SCAN_KEY = "packingTracker.scanMode";
+  var MD_DEST_KEY = "packingTracker.movingDayDestination";
+  var MD_OPEN_KEY = "packingTracker.movingDayOpen";
+  var SCAN_MODE_MS = 12 * 60 * 60 * 1000;
   var NO_ROOM = "\u0000none";
 
   var boxes = [];
@@ -510,6 +573,12 @@
   function prefSet(key, value) {
     try { window.localStorage.setItem(key, value); } catch (err) {
       console.error("Packing Tracker: could not save preference", key, err);
+    }
+  }
+
+  function prefRemove(key) {
+    try { window.localStorage.removeItem(key); } catch (err) {
+      console.error("Packing Tracker: could not clear preference", key, err);
     }
   }
 
@@ -569,6 +638,7 @@
     boxesLoaded = false;
     $("appHeader").hidden = true;
     $("appMain").hidden = true;
+    $("scanBanner").hidden = true;
     $("loginView").hidden = false;
     $("loginPassword").value = "";
     $("loginPassword").focus();
@@ -1053,6 +1123,166 @@
       (shown.length !== boxes.length ? " — showing " + shown.length : "");
 
     if (!$("boxId").value && numberIsAuto) $("boxNumber").value = nextNumber();
+    renderMovingDay();
+    renderScanState();
+  }
+
+  // ---------- Moving day panel ----------
+  function renderMovingDay() {
+    var dest = cleanString($("mdDestination").value, MAX_LOCATION);
+    var missing = $("mdMissing");
+    missing.textContent = "";
+    $("mdProgress").hidden = !dest || !boxes.length;
+    if (!boxes.length) {
+      $("mdSummary").textContent = "";
+      $("mdCount").textContent = "No boxes yet.";
+      return;
+    }
+    if (!dest) {
+      $("mdSummary").textContent = "";
+      $("mdCount").textContent = "Enter where the boxes are going to see which ones aren't there yet.";
+      return;
+    }
+    var there = countWhere(function (b) { return b.location === dest; });
+    var progress = there + " of " + boxes.length + " boxes at " + dest;
+    $("mdSummary").textContent = "— " + progress;
+    $("mdProgress").max = boxes.length;
+    $("mdProgress").value = there;
+    if (there === boxes.length) {
+      $("mdCount").textContent = "✓ All " + boxes.length + " boxes are at " + dest + ".";
+      return;
+    }
+    $("mdCount").textContent = progress + ". Not there yet, by where they are now:";
+    var groups = {};
+    boxes.forEach(function (b) {
+      if (b.location !== dest) (groups[b.location] = groups[b.location] || []).push(b);
+    });
+    Object.keys(groups).sort(function (a, b) { return a.localeCompare(b); }).forEach(function (loc) {
+      var group = el("div", { className: "md-group" });
+      group.appendChild(el("h3", { text: loc + " (" + groups[loc].length + ")" }));
+      var list = el("div", { className: "md-boxes" });
+      groups[loc].forEach(function (b) {
+        var btn = el("button", { type: "button", className: "small", text: "#" + b.number + (b.room ? " " + b.room : "") });
+        btn.setAttribute("aria-label", "Open box " + b.number);
+        btn.addEventListener("click", function () { showBoxView(b.id); });
+        list.appendChild(btn);
+      });
+      group.appendChild(list);
+      missing.appendChild(group);
+    });
+  }
+
+  function setMovingDayDestination(dest) {
+    $("mdDestination").value = dest;
+    prefSet(MD_DEST_KEY, dest);
+    renderMovingDay();
+  }
+
+  // ---------- Scan mode (saved on this device only) ----------
+  // While on, opening a label's link (scanning it) moves that box to the target right away.
+  function getScanMode() {
+    var raw = prefGet(SCAN_KEY);
+    if (!raw) return null;
+    var mode = null;
+    try { mode = JSON.parse(raw); } catch (err) { mode = null; }
+    var target = mode ? cleanString(mode.target, MAX_LOCATION) : "";
+    var now = Date.now();
+    if (!target || typeof mode.until !== "number" || mode.until <= now || mode.until > now + SCAN_MODE_MS) {
+      prefRemove(SCAN_KEY);
+      return null;
+    }
+    return { target: target, until: mode.until };
+  }
+
+  function clockTime(ms) {
+    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+
+  var scanExpiryTimer = null;
+
+  function renderScanState() {
+    var mode = getScanMode();
+    clearTimeout(scanExpiryTimer);
+    if (mode) scanExpiryTimer = setTimeout(renderScanState, mode.until - Date.now() + 1000);
+    $("scanBanner").hidden = !mode || !authenticated;
+    $("bvScanOff").hidden = !!mode;
+    $("bvScanOn").hidden = !mode;
+    if (!mode) return;
+    $("scanBannerText").textContent = "Scan mode is on: every label this device scans moves that box to " +
+      mode.target + ". Turns off at " + clockTime(mode.until) + ".";
+    $("bvScanStatus").textContent = "On: scanned boxes move to " + mode.target + " until " +
+      clockTime(mode.until) + ".";
+  }
+
+  function startScanMode(target) {
+    prefSet(SCAN_KEY, JSON.stringify({ target: target, until: Date.now() + SCAN_MODE_MS }));
+    setMovingDayDestination(target);
+    renderScanState();
+  }
+
+  function stopScanMode() {
+    prefRemove(SCAN_KEY);
+    renderScanState();
+  }
+
+  var scanUndo = null;       // { id, from, to } for the last scan move shown in the box view
+  var scanResultTarget = ""; // place the box view's progress line counts
+
+  function showScanResult(text, target, undo) {
+    scanUndo = undo;
+    scanResultTarget = target;
+    $("bvScanResult").hidden = false;
+    $("bvScanText").textContent = text;
+    $("bvScanUndo").hidden = !undo;
+    renderScanProgress();
+  }
+
+  function renderScanProgress() {
+    if ($("bvScanResult").hidden || !scanResultTarget) return;
+    var there = countWhere(function (b) { return b.location === scanResultTarget; });
+    $("bvScanProgress").textContent = there + " of " + boxes.length + " boxes at " + scanResultTarget;
+  }
+
+  function scanMove(id, target) {
+    var box = findBox(id);
+    if (!box) return;
+    if (box.location === target) {
+      showScanResult("Already at " + target, target, null);
+      return;
+    }
+    var from = box.location;
+    showScanResult("Moving to " + target + "…", target, null);
+    api("POST", "/api/boxes/move", { ids: [id], location: target })
+      .then(function (res) {
+        if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
+        return loadBoxes();
+      })
+      .then(function () {
+        if (viewedBoxId === id) {
+          showScanResult("✓ Moved to " + target + " (was at " + from + ")", target,
+                         { id: id, from: from, to: target });
+        }
+      })
+      .catch(function (err) {
+        if (viewedBoxId === id) $("bvScanResult").hidden = true;
+        reportError(err);
+      });
+  }
+
+  function undoScanMove() {
+    var undo = scanUndo;
+    if (!undo) return;
+    $("bvScanUndo").disabled = true;
+    api("POST", "/api/boxes/move", { ids: [undo.id], location: undo.from })
+      .then(function (res) {
+        if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
+        return loadBoxes();
+      })
+      .then(function () {
+        if (viewedBoxId === undo.id) showScanResult("Undone: back at " + undo.from, undo.to, null);
+      })
+      .catch(reportError)
+      .then(function () { $("bvScanUndo").disabled = false; });
   }
 
   function selectedIds() {
@@ -1359,7 +1589,12 @@
       alert("That box isn't in the tracker anymore. It may have been deleted or the backup replaced.");
       return;
     }
+    var mode = getScanMode();
     showBoxView(id);
+    if (mode) {
+      clearHash(); // so reloading the page can't move the box again, e.g. after Undo
+      scanMove(id, mode.target);
+    }
   }
 
   function renderBoxView() {
@@ -1396,6 +1631,7 @@
     $("bvNotesSection").hidden = !box.notes;
     $("bvNotes").textContent = box.notes;
     $("bvLink").value = boxUrl(box);
+    renderScanProgress();
   }
 
   var LINK_HINT = "Write this same link to every tag on this box, e.g. one on each side.";
@@ -1539,6 +1775,7 @@
   }
 
   $("photoDialog").addEventListener("close", function () {
+    if ($("photoDialog").open) return; // stale: a photo was opened again before this event arrived
     viewedPhotoId = null;
     $("pvImage").removeAttribute("src");
   });
@@ -1562,6 +1799,8 @@
     $("bvMoved").textContent = "";
     $("bvPhotoStatus").textContent = "";
     $("bvMoveOther").value = "";
+    $("bvScanResult").hidden = true;
+    scanUndo = null;
     renderBoxView();
     resetLinkStatus();
     var dialog = $("boxDialog");
@@ -1603,6 +1842,9 @@
   }
 
   $("boxDialog").addEventListener("close", function () {
+    // The close event arrives a moment after close(). If a box was opened again in between
+    // (e.g. a label scanned right after closing), this event is stale: leave that box alone.
+    if ($("boxDialog").open) return;
     viewedBoxId = null;
     clearHash();
   });
@@ -1620,6 +1862,19 @@
     var box = findBox(viewedBoxId);
     if (box) printLabels([box]);
   });
+  $("bvScanStart").addEventListener("click", function () {
+    var target = cleanString($("bvScanTarget").value, MAX_LOCATION);
+    if (!target) {
+      alert("Enter where scanned boxes should go, e.g. Truck.");
+      return;
+    }
+    $("bvScanTarget").value = "";
+    startScanMode(target);
+    if (viewedBoxId) scanMove(viewedBoxId, target);
+  });
+  $("bvScanStop").addEventListener("click", stopScanMode);
+  $("bvScanUndo").addEventListener("click", undoScanMove);
+  $("scanBannerStop").addEventListener("click", stopScanMode);
   $("bvAddPhoto").addEventListener("click", function () { $("bvPhotoInput").click(); });
   $("bvPhotoInput").addEventListener("change", function (e) {
     var files = Array.prototype.slice.call(e.target.files || []);
@@ -1735,6 +1990,15 @@
     submitForm().then(function (box) { if (box) printLabels([box]); });
   });
   $("cancelEditBtn").addEventListener("click", resetForm);
+  $("mdDestination").value = prefGet(MD_DEST_KEY) || "New apartment";
+  $("movingDay").open = prefGet(MD_OPEN_KEY) === "1";
+  $("mdDestination").addEventListener("input", renderMovingDay);
+  $("mdDestination").addEventListener("change", function () {
+    prefSet(MD_DEST_KEY, cleanString($("mdDestination").value, MAX_LOCATION));
+  });
+  $("movingDay").addEventListener("toggle", function () {
+    prefSet(MD_OPEN_KEY, $("movingDay").open ? "1" : "0");
+  });
   $("formAddPhotoBtn").addEventListener("click", function () { $("formPhotoInput").click(); });
   $("formPhotoInput").addEventListener("change", function (e) {
     var files = Array.prototype.slice.call(e.target.files || []);

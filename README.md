@@ -248,6 +248,26 @@ Keep stickers away from foil or metal, which blocks them.
 A tag holds only the box's link, which is a random ID, not its contents. Anyone
 who taps it still has to sign in to see what's inside.
 
+## Moving day
+
+**Moving day panel** (top of the page): enter where the boxes are going, for
+example **New apartment** or **Truck**. It shows how many boxes are there, a
+progress bar, and every box that isn't there yet, grouped by where it is now —
+so boxes you're keeping in a storage unit are easy to see and skip. Tap a box
+to open it.
+
+**Scan mode** speeds up loading and unloading. Open any box (scan its label),
+and under **Scan mode** enter a place such as **Truck**, then **Start**. That
+box moves there, and from then on every label scanned — or NFC tag tapped —
+*on that phone* moves its box there straight away. The box opens with
+**✓ Moved to Truck**, a running count, and an **Undo** button. A yellow banner
+shows scan mode is on; tap **Stop scan mode** when you're done. It also turns
+itself off after 12 hours, so a forgotten setting can't move boxes the next day.
+
+Scan mode is saved on each phone separately, so two helpers can load the truck
+and unload at the new place at the same time. Only scanning a label or tapping
+a tag moves a box; opening one with **View** in the list never does.
+
 ## Photos
 
 Each box can have up to 5 photos of its contents — handy for finding things
