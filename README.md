@@ -2,7 +2,8 @@
 
 Track what's in each moving box, where each box is, and print labels on a Rollo
 (or any) label printer at 4" x 6", 3" x 2" or 2" x 1". Add up to 5 photos of
-each box's contents.
+each box's contents, and open a box by scanning its label's QR code or tapping
+an NFC tag on it.
 
 The data, photos included, is stored on the server in a single SQLite file, so
 every browser and device sees the same boxes. Sign-in uses one shared password.
@@ -253,25 +254,98 @@ just have no code.
 
 ## NFC tags
 
-An NFC sticker on a box works like its QR code: tapping it with a phone opens
-that box in the tracker. Nothing extra is installed on the server.
+An NFC sticker on a box works like its QR code: tap a phone on it and that box
+opens in the tracker, with its contents, photos and one-tap Move buttons.
+Nothing extra is installed on the server, and tags work alongside printed
+labels.
 
-1. Open the box (the **View** button in the list, or scan its QR code).
-2. Under **Link for NFC tags**, tap **Copy link**. If copying isn't allowed
-   (some browsers block it on plain `http://` addresses), the link is selected
+### What you need
+
+- **NFC stickers.** NTAG213, NTAG215 or NTAG216 stickers all work; a box's
+  link (about 70 characters) fits easily on the smallest, NTAG213. For a metal
+  box or one full of foil, buy "on-metal" (anti-metal) stickers.
+- **A phone that can write tags**: most Android phones, or an iPhone 7 or newer
+  on iOS 13 or later.
+- **An NFC writing app**, such as the free *NFC Tools* (Android and iPhone).
+  This is only needed to write tags; tapping them needs no app.
+
+### Before you write any tags
+
+Set **Public URL** (see [QR codes](#qr-codes)) to the address phones use to
+reach the tracker, for example `http://192.168.1.50:5639`. Each tag stores that
+address, so write tags only after it's set. If the box view says the link
+points to an address phones can't open (such as `localhost`), fix Public URL
+first.
+
+### Writing a tag
+
+1. On the phone, open the box in the tracker: click **View** in the box list,
+   or scan its QR code.
+2. Under **Link for NFC tags**, tap **Copy link**. If the browser blocks
+   copying (some do on plain `http://` addresses), the link is selected
    instead: press and hold it and choose **Copy**.
-3. In an NFC writing app (for example *NFC Tools*), write a **URL** record with
-   that link to the sticker. NTAG213 or larger stickers have enough room.
+3. In the NFC app, add a **URL** record, paste the whole link (it starts with
+   `http://` or `https://` and ends with `/#box=` and a long ID), and write it
+   to the sticker by holding the phone against it.
+4. Test it: lock and unlock the phone, then tap the sticker. The box should
+   open.
 
-To put tags on more than one side of a box, write the **same link** to each
-tag. There is nothing to register or assign, and a lost or replaced tag needs
-no clean-up. Set **Public URL** first, as for QR codes; the box view warns you
-when the link points to an address phones can't open. Android phones open the
-link when the screen is unlocked; iPhones (XS or newer) show a banner to tap.
-Keep stickers away from foil or metal, which blocks them.
+Don't use the app's option to **lock** or make the tag read-only. A locked tag
+can never be rewritten, which you'd need if Public URL ever changes.
 
-A tag holds only the box's link, which is a random ID, not its contents. Anyone
-who taps it still has to sign in to see what's inside.
+### More than one tag on a box
+
+Write the **same link** to each tag, for example one on each side and one on
+top. There's nothing to register or assign in the tracker, and a lost or
+replaced tag needs no clean-up: write the link to a new sticker and stick it on.
+
+### Where to put tags
+
+Stick them where a phone can reach when boxes are stacked: near the label, on
+the sides, or on the top. Covering a sticker with packing tape is fine. Metal,
+foil and some phone cases block NFC, so keep plain stickers off metal and away
+from foil-wrapped contents.
+
+### Tapping a tag
+
+- **Android:** with NFC turned on (Settings → Connected devices, or the quick
+  settings panel) and the screen unlocked, tapping opens the box in the
+  browser.
+- **iPhone XS or newer:** with the screen unlocked, a banner appears at the
+  top; tap it to open the box. Older iPhones need an NFC reading app.
+- The phone must be on your home network (or VPN) and signed in. A phone that
+  isn't signed in shows the sign-in page first, then opens the box.
+- **Scan mode** (see [Moving day](#moving-day)) works with tags too: each tag
+  tapped on that phone moves its box straight away.
+
+### When to rewrite tags
+
+- **Editing, moving or renumbering a box:** no. A tag holds a link to the box
+  itself, not its details, so it always shows the latest. (The **REPRINT
+  LABEL** flag is for printed labels only.)
+- **Changing Public URL** (for example a new server address): yes, every tag.
+  The tracker can't see tags, so they aren't flagged the way labels are.
+- **Deleting a box:** its tags then open a message saying the box isn't in the
+  tracker anymore. To reuse a sticker, write another box's link over it.
+- **Restoring a backup:** tags keep working, because a backup keeps each box's
+  link.
+
+### If a tag doesn't work
+
+- **Nothing happens:** check NFC is on (Android) and the screen is unlocked.
+  Hold the phone's NFC spot (usually near the top on iPhone, middle of the back
+  on Android) flat against the sticker for a second. Try without the phone
+  case, and away from metal.
+- **The page doesn't load:** the phone must be on your home Wi-Fi or VPN. Open
+  the link in the box view on that phone: if that doesn't load either, Public
+  URL is wrong; fix it and rewrite the tags.
+- **The app can't write the tag:** it may be locked or too small. Use a new
+  sticker.
+
+### Privacy
+
+A tag holds only the box's link, which is a random ID, not what's in the box.
+Anyone who taps it still has to sign in to see the contents or photos.
 
 ## Moving day
 
