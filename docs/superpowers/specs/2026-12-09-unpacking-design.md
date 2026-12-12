@@ -1,6 +1,6 @@
 # Unpacking status and room progress — design
 
-Date: 2026-12-09. Status: proposed, waiting for approval.
+Date: 2026-12-09. Status: approved by the user on 2026-12-12, with the bulk button added.
 
 ## Why
 
@@ -13,6 +13,8 @@ those boxes is right now (some may still be in storage or on the truck).
 - Mark a box unpacked with one tap in its box view, and undo it.
 - A scan-mode setting that marks every scanned label's box unpacked straight
   away, with Undo, for when a stack of emptied boxes gets flattened.
+- A **Mark selected unpacked** button next to Move selected in the box list,
+  for catching up on boxes that were unpacked before this existed.
 - Unpacked boxes stay in the box list with an **UNPACKED** tag; search still
   finds their contents.
 - **Show → Still packed (n)** and **Show → Unpacked (n)** in the box list.
@@ -61,6 +63,8 @@ The user handed over the how; approach 1 is Claude's pick.
 
 - Both ways of marking: a tap per box, and an unpack setting in scan mode.
 - Unpacked boxes stay in the list with an UNPACKED tag (not hidden).
+- A bulk **Mark selected unpacked** button (added at approval time, because
+  every existing box starts out as still packed).
 - Room progress lives in the Moving day panel as sketched:
 
 ```
@@ -95,7 +99,9 @@ The user handed over the how; approach 1 is Claude's pick.
 - Box view: a **Mark unpacked** button directly under Move to. When unpacked,
   a green block shows "✓ Unpacked <date, time>" with **Not unpacked**.
 - Box list: green **UNPACKED** tag next to the box number; Show filter gains
-  Still packed (n) and Unpacked (n).
+  Still packed (n) and Unpacked (n). A **Mark selected unpacked** button sits
+  next to Move selected and works on the ticked boxes (same request, same
+  offline saving); ticks are cleared afterwards, as after a bulk move.
 - Scan mode section: a choice between "Move scanned boxes to [place]" (today's
   behaviour) and "Mark scanned boxes unpacked". One kind at a time; same banner
   (wording per kind), 12-hour switch-off, Undo. Starting unpack mode marks the
@@ -118,7 +124,8 @@ The user handed over the how; approach 1 is Claude's pick.
 - Server tests: migration 3→4 keeps data; endpoint marks/clears, keeps the
   original time, leaves rev, content_rev and label status alone; validation,
   auth and CSRF; imports, exports and zip backups keep the status.
-- Browser tests: tap to mark and Not unpacked; tag and Show filters; room
+- Browser tests: tap to mark and Not unpacked; bulk Mark selected unpacked;
+  tag and Show filters; room
   progress counts and still-packed boxes; unpack scan mode incl. "Already
   unpacked" and Undo; offline mark saved and sent; phone layout still fits.
 
