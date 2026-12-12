@@ -93,6 +93,7 @@
   }
   .tag.first { background: #dbeafe; color: #1e40af; }
   .tag.label { background: #fef3c7; color: #92400e; }
+  .tag.unpacked { background: #dcfce7; color: #166534; }
   .empty { text-align: center; color: var(--muted); padding: 30px 0; }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   #importFile { display: none; }
@@ -285,6 +286,11 @@
   #boxDialog h3:focus { outline: none; }
 
   #boxDialog .bv-add-photo { margin-top: 8px; }
+  #boxDialog .unpacked-info {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 8px; background: #ecfdf3; border: 1px solid #6ce9a6;
+    font-weight: 700; color: #067647;
+  }
   #boxDialog .scan-result {
     margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #ecfdf3; border: 1px solid #6ce9a6;
   }
@@ -427,6 +433,7 @@
       <span>Move selected to:</span>
       <input type="text" id="bulkLocation" list="locationList" maxlength="60" placeholder="e.g. Truck" aria-label="New location">
       <button type="button" class="small" id="bulkMoveBtn">Move</button>
+      <button type="button" class="small" id="bulkUnpackBtn">Mark selected unpacked</button>
     </div>
     <div class="stats" id="stats"></div>
     <table>
@@ -487,6 +494,15 @@
       <button type="button" id="bvMoveOtherBtn">Move</button>
     </div>
     <div class="bv-moved" id="bvMoved" role="status"></div>
+  </div>
+  <div class="bv-section">
+    <h4>Unpacking</h4>
+    <button type="button" id="bvUnpackBtn">Mark unpacked</button>
+    <div class="unpacked-info" id="bvUnpackedInfo" hidden>
+      <span id="bvUnpackedText"></span>
+      <button type="button" id="bvRepackBtn">Not unpacked</button>
+    </div>
+    <div class="bv-moved" id="bvUnpackStatus" role="status"></div>
   </div>
   <div class="bv-section">
     <h4>Scan mode</h4>
@@ -1131,6 +1147,8 @@
   var SHOW_FILTERS = [
     { value: "openFirst", label: "Open first", test: function (b) { return b.openFirst; } },
     { value: "fragile", label: "Fragile", test: function (b) { return b.fragile; } },
+    { value: "packed", label: "Still packed", test: function (b) { return !b.unpacked; } },
+    { value: "unpacked", label: "Unpacked", test: function (b) { return !!b.unpacked; } },
     { value: "labels", label: "Label needs printing", test: labelNeedsPrinting }
   ];
 
@@ -1180,6 +1198,7 @@
       if (b.fragile) tdNum.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
       if (b.openFirst) tdNum.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
       appendLabelTag(tdNum, b);
+      appendUnpackedTag(tdNum, b);
       tr.appendChild(tdNum);
 
       tr.appendChild(b.room ? el("td", { text: b.room }) : el("td", { className: "muted", text: "—" }));
@@ -1742,6 +1761,7 @@
     if (box.openFirst) badges.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
     if (box.fragile) badges.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
     appendLabelTag(badges, box);
+    appendUnpackedTag(badges, box);
     $("bvRoom").textContent = box.room ? "Goes to: " + box.room : "No room set";
     $("bvLocation").textContent = "Now at: " + box.location;
 
@@ -1765,6 +1785,7 @@
     $("bvNotesSection").hidden = !box.notes;
     $("bvNotes").textContent = box.notes;
     $("bvLink").value = boxUrl(box);
+    renderUnpackedState(box);
     renderScanProgress();
   }
 
@@ -1934,6 +1955,7 @@
     $("bvPhotoStatus").textContent = "";
     $("bvMoveOther").value = "";
     $("bvScanResult").hidden = true;
+    $("bvUnpackStatus").textContent = "";
     scanUndo = null;
     renderBoxView();
     resetLinkStatus();
@@ -2012,6 +2034,63 @@
     addBoxPhotos(files);
   });
   window.addEventListener("hashchange", openBoxFromHash);
+
+  // ---------- Unpacking ----------
+  // box.unpacked is "" while a box is still packed, otherwise when it was marked unpacked.
+  function appendUnpackedTag(parent, box) {
+    if (box.unpacked) parent.appendChild(el("span", { className: "tag unpacked", text: "UNPACKED" }));
+  }
+
+  function renderUnpackedState(box) {
+    var done = !!box.unpacked;
+    var when = done ? Date.parse(box.unpacked) : NaN;
+    $("bvUnpackBtn").hidden = done;
+    $("bvUnpackedInfo").hidden = !done;
+    $("bvUnpackedText").textContent = done ? "\u2713 Unpacked" + (isNaN(when) ? "" : " " + savedTime(when)) : "";
+  }
+
+  // Resolves to { changed, saved }: saved is true when the change was kept on this device.
+  function sendUnpack(ids, unpacked) {
+    return api("POST", "/api/boxes/unpack", { ids: ids, unpacked: unpacked }).then(function (res) {
+      if (!res.changed) throw new ApiError(404, "That box isn't in the tracker anymore.");
+      return loadBoxes().then(function () { return { changed: res.changed, saved: false }; });
+    });
+  }
+
+  function markViewedBox(unpacked) {
+    var id = viewedBoxId;
+    if (!id) return;
+    $("bvUnpackStatus").textContent = "";
+    $("bvUnpackBtn").disabled = true;
+    $("bvRepackBtn").disabled = true;
+    sendUnpack([id], unpacked)
+      .then(function (res) {
+        if (viewedBoxId === id && res.saved) {
+          $("bvUnpackStatus").textContent = (unpacked ? "Marked unpacked" : "Marked still packed") + SAVED_NOTE;
+        }
+      })
+      .catch(reportError)
+      .then(function () {
+        $("bvUnpackBtn").disabled = false;
+        $("bvRepackBtn").disabled = false;
+      });
+  }
+
+  $("bvUnpackBtn").addEventListener("click", function () { markViewedBox(true); });
+  $("bvRepackBtn").addEventListener("click", function () { markViewedBox(false); });
+  $("bulkUnpackBtn").addEventListener("click", function () {
+    var ids = selectedIds();
+    if (!ids.length) {
+      alert("Select at least one box to mark unpacked.");
+      return;
+    }
+    sendUnpack(ids, true)
+      .then(function () {
+        clearTicks();
+        render();
+      })
+      .catch(reportError);
+  });
 
   // ---------- Moving day without the server ----------
   // The page keeps a copy of the box list on this device. A move that can't reach the tracker is

@@ -249,8 +249,9 @@ function check(cond, msg) {
   await phone.click('#cancelEditBtn');
   check(await phone.isHidden('#boxForm'), 'phone: after Cancel edit the form folds away again');
   const sectionOrder = await phone.$$eval('#boxDialog .bv-section h4', hs => hs.map(h => h.textContent.replace(/ \(\d+\)$/, '')));
-  check(sectionOrder.slice(0, 2).join('|') === 'Move to|Scan mode' && sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
-        'box view: Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
+  check(sectionOrder.slice(0, 3).join('|') === 'Move to|Unpacking|Scan mode' &&
+        sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
+        'box view: Unpacking and Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
 
   // Unknown box link.
   await page.evaluate(() => { window.location.hash = 'box=no-such-box'; });
@@ -551,6 +552,62 @@ function check(cond, msg) {
   await page.waitForTimeout(300);
   check((await page.textContent(row60)).includes('REPRINT LABEL'), 'answering Cancel leaves the label flagged');
   await page.selectOption('#showFilter', '');
+
+  // ---------- Unpacking ----------
+  // Boxes now: 1, 2, 3, 50, 60, 1024 (rows in that order), all still packed.
+  const apiCall = (method, url, body) => page.evaluate(async ([method, url, body]) => {
+    const res = await fetch(url, { method, body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'packing-tracker' } });
+    return res.json();
+  }, [method, url, body]);
+  const rowText = n => page.textContent('#boxTable tr:nth-child(' + n + ')');
+  await page.click('#boxTable tr:nth-child(3) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  const labelBefore = (await boxById(ids[3])).labelStatus;
+  await page.click('#bvUnpackBtn');
+  await page.waitForFunction(() => {
+    const info = document.getElementById('bvUnpackedInfo');
+    return info && !info.hidden && info.textContent.trim().startsWith('✓ Unpacked');
+  });
+  check((await rowText(3)).includes('UNPACKED'), 'Mark unpacked tags the box in the list');
+  const unpacked3 = await boxById(ids[3]);
+  check(unpacked3.unpacked !== '' && unpacked3.labelStatus === labelBefore,
+        'the server records it, and the label status is unchanged');
+  await page.click('#bvRepackBtn');
+  await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
+  check((await boxById(ids[3])).unpacked === '', 'Not unpacked puts the box back to still packed');
+  await page.click('#bvClose');
+
+  await page.click('#bulkUnpackBtn');
+  await page.waitForTimeout(100);
+  check(alerts.some(a => a.includes('Select at least one box to mark unpacked.')), 'Mark selected unpacked needs ticked boxes');
+  await page.check('#boxTable tr:nth-child(1) .row-select');
+  await page.check('#boxTable tr:nth-child(2) .row-select');
+  await page.click('#bulkUnpackBtn');
+  await page.waitForFunction(() => [1, 2].every(n =>
+    document.querySelector('#boxTable tr:nth-child(' + n + ')').textContent.includes('UNPACKED')));
+  check((await page.$$('#boxTable .row-select:checked')).length === 0,
+        'Mark selected unpacked marks the ticked boxes and clears the ticks');
+  await page.selectOption('#showFilter', { label: 'Unpacked (2)' });
+  check((await page.$$('#boxTable tr')).length === 2, 'Show: Unpacked lists the unpacked boxes');
+  await page.selectOption('#showFilter', { label: 'Still packed (4)' });
+  check((await page.$$('#boxTable tr')).length === 4, 'Show: Still packed lists the rest');
+  await page.selectOption('#showFilter', '');
+
+  // A box deleted on another device: marking it says it is gone.
+  const box70 = (await apiCall('POST', '/api/boxes', { number: 70, location: 'Old apartment' })).box;
+  await page.click('#refreshBtn');
+  await page.waitForSelector('#boxTable tr:has-text("#70")');
+  await apiCall('DELETE', '/api/boxes/' + box70.id);
+  const goneBefore = alerts.filter(a => a.includes("isn't in the tracker anymore")).length;
+  await page.click('#boxTable tr:has-text("#70") button:has-text("View")');
+  await page.click('#bvUnpackBtn');
+  await page.waitForTimeout(300);
+  check(alerts.filter(a => a.includes("isn't in the tracker anymore")).length === goneBefore + 1,
+        'marking a box deleted elsewhere says it is gone');
+  await page.click('#bvClose');
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('boxTable').textContent.includes('#70'));
 
   // ---------- Moving day without the server ----------
   // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
