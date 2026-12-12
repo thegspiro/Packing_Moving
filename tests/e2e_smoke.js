@@ -218,6 +218,17 @@ function check(cond, msg) {
     return { right: r.right, vw: document.documentElement.clientWidth };
   });
   check(phoneLink.right <= phoneLink.vw, 'Copy link button fits a phone screen');
+  // Scan mode's place field keeps a usable width, down to small phones.
+  for (const width of [390, 320]) {
+    await phone.setViewportSize({ width, height: 700 });
+    const field = await phone.evaluate(() => {
+      const r = document.getElementById('bvScanTarget').getBoundingClientRect();
+      return { width: Math.round(r.width), right: Math.round(r.right), vw: document.documentElement.clientWidth };
+    });
+    check(field.width >= 160 && field.right <= field.vw,
+          'scan mode place field is usable on a ' + width + 'px phone (' + JSON.stringify(field) + ')');
+  }
+  await phone.setViewportSize({ width: 390, height: 844 });
   await phone.screenshot({ path: path.join(OUT_DIR, 'phone-box-view.png') });
 
   // The box list must fit a phone screen: no sideways scrolling, every button and field reachable.
@@ -581,6 +592,27 @@ function check(cond, msg) {
   await page.click('#bvRepackBtn');
   await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
   check((await boxById(ids[3])).unpacked === '', 'Not unpacked puts the box back to still packed');
+  // The tracker can't be reached for one request, so that change is saved on the device. A change
+  // sent once the tracker is back must not be undone by the saved one.
+  const lostOnce = url => page.route(url, route => route.abort(), { times: 1 });
+  await lostOnce('**/api/boxes/unpack');
+  await page.click('#bvUnpackBtn');
+  await page.waitForFunction(() => document.getElementById('bvUnpackStatus').textContent.includes('saved on this device'));
+  await page.click('#bvRepackBtn');
+  await page.waitForFunction(() => !document.getElementById('bvRepackBtn').disabled);
+  check(await page.isVisible('#bvUnpackBtn') && (await boxById(ids[3])).unpacked === '' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.pendingUnpacks') === null),
+        'a tap made once the tracker is back is not undone by an unpack mark saved before it');
+  await lostOnce('**/api/boxes/move');
+  await page.fill('#bvMoveOther', 'Truck');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
+  await page.fill('#bvMoveOther', 'Garage');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent === '✓ Moved to Garage');
+  check((await page.textContent('#bvLocation')) === 'Now at: Garage' && (await boxById(ids[3])).location === 'Garage' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+        'a move made once the tracker is back is not undone by a move saved before it');
   await page.click('#bvClose');
 
   await page.click('#bulkUnpackBtn');
@@ -667,10 +699,28 @@ function check(cond, msg) {
     { name: 'Master bedroom walk-in closet', count: '1 of 1 \u2713', packed: [] },
     { name: 'No room set', count: '3 of 4', packed: ['#60 \u00b7 Truck'] }]),
         'progress for each destination room, with the boxes still packed (' + JSON.stringify(roomRows) + ')');
+  const barOffsets = await page.$$eval('#mdRooms .md-room-head', heads => heads.map(h => {
+    const mid = node => { const r = node.getBoundingClientRect(); return r.top + r.height / 2; };
+    return Math.round(Math.abs(mid(h.querySelector('progress')) - mid(h.querySelector('.md-room-count'))));
+  }));
+  check(barOffsets.every(d => d <= 2), 'room progress bars line up with their row (' + barOffsets.join(', ') + 'px off)');
   await page.click('#mdRooms button:has-text("#3")');
   await page.waitForSelector('#boxDialog[open]');
   check((await page.textContent('#bvTitle')) === 'Box 3', 'tapping a still-packed box opens it');
   await page.click('#bvClose');
+
+  // A saved unpack mark with a damaged time (e.g. hand-edited) still loads.
+  const alertsBefore = alerts.length;
+  await page.evaluate(id => localStorage.setItem('packingTracker.pendingUnpacks',
+    JSON.stringify({ [id]: { unpacked: true, from: false, at: 'soon' } })), ids[3]);
+  await page.click('#refreshBtn');
+  await page.waitForTimeout(300);
+  check(alerts.length === alertsBefore && (await rowText(3)).includes('UNPACKED'),
+        'a saved unpack mark with a damaged time still loads (' + alerts.slice(alertsBefore).join('; ') + ')');
+  await page.evaluate(() => localStorage.removeItem('packingTracker.pendingUnpacks'));
+  await apiCall('POST', '/api/boxes/unpack', { ids: [ids[3]], unpacked: false });
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.querySelector('#boxTable tr:nth-child(3)').textContent.includes('UNPACKED'));
 
   // ---------- Moving day without the server ----------
   // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
@@ -755,6 +805,8 @@ function check(cond, msg) {
   check((await scanTab.textContent('#bvTitle')) === 'Box 1024', 'offline: a scanned label opens from the saved copy');
   check((await scanTab.textContent('#offlineBannerText')).includes("Can't reach the tracker"),
         'offline: the page says it is showing saved boxes');
+  check((await scanTab.textContent('#offlineBannerText')).includes('Changes you make are saved here'),
+        'offline: the page says changes (moves and unpack marks) are saved on the device');
   await scanTab.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('saved on this device'));
   check((await scanTab.textContent('#bvScanText')).startsWith('✓ Moved to Truck'), 'offline: scan mode saves the move');
   await scanTab.click('#bvClose');

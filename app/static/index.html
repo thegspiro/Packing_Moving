@@ -134,7 +134,7 @@
   .md-room { padding: 8px 0; border-top: 1px solid var(--border); }
   .md-room-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(60px, 140px) auto; gap: 10px; align-items: center; }
   .md-room-name { font-weight: 600; overflow-wrap: anywhere; }
-  .md-room-head progress { width: 100%; height: 12px; }
+  .md-room-head progress { width: 100%; height: 12px; margin: 0; }
   .md-room-count { white-space: nowrap; font-size: .9rem; }
   .md-room-packed {
     display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: .85rem; color: var(--muted);
@@ -297,10 +297,11 @@
   #boxDialog h3:focus { outline: none; }
 
   #boxDialog .bv-add-photo { margin-top: 8px; }
-  #boxDialog .scan-kind { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  #boxDialog .scan-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   #boxDialog .scan-kind label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1rem; font-weight: 400; white-space: nowrap; }
   #boxDialog .scan-kind input[type="radio"] { width: auto; margin: 0; }
-  #boxDialog .scan-kind input[type="text"] { flex: 1 1 auto; min-width: 0; }
+  /* The place field moves under its label when the row is too narrow for both. */
+  #boxDialog .scan-kind input[type="text"] { flex: 1 1 160px; min-width: 0; }
   #boxDialog #bvScanStart { margin-top: 10px; }
   #boxDialog .unpacked-info {
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
@@ -2191,6 +2192,7 @@
     }
     return api("POST", "/api/boxes/unpack", { ids: ids, unpacked: unpacked }).then(function (res) {
       if (!res.changed) throw new ApiError(404, "That box isn't in the tracker anymore.");
+      forgetPending(readPendingUnpacks, writePendingUnpacks, ids);
       return loadBoxes().then(function () { return { changed: res.changed, saved: false }; });
     }, function (err) {
       if (err.status !== 0) throw err;
@@ -2301,7 +2303,10 @@
     list.forEach(function (b) {
       var entry = unpacks[b.id];
       if (!entry || typeof entry.unpacked !== "boolean") return;
-      b.unpacked = entry.unpacked ? (b.unpacked || new Date(entry.at).toISOString()) : "";
+      // A damaged saved time falls back to now rather than stopping the box list from loading.
+      var at = new Date(typeof entry.at === "number" ? entry.at : NaN);
+      if (isNaN(at.getTime())) at = new Date();
+      b.unpacked = entry.unpacked ? (b.unpacked || at.toISOString()) : "";
     });
   }
 
@@ -2351,6 +2356,14 @@
     }
   }
 
+  // A change the tracker has just accepted replaces any change saved earlier for the same boxes;
+  // left in place, the saved one would be shown again and sent later, undoing the new one.
+  function forgetPending(read, write, ids) {
+    var pending = read();
+    ids.forEach(function (id) { delete pending[id]; });
+    write(pending);
+  }
+
   // Resolves to { moved, saved }: saved is true when the move was kept on this device.
   function sendMove(ids, location) {
     if (offlineMode || navigator.onLine === false) {
@@ -2358,6 +2371,7 @@
     }
     return api("POST", "/api/boxes/move", { ids: ids, location: location }).then(function (res) {
       if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
+      forgetPending(readPending, writePending, ids);
       return loadBoxes().then(function () { return { moved: res.moved, saved: false }; });
     }, function (err) {
       if (err.status !== 0) throw err;
@@ -2441,7 +2455,7 @@
     var text = "";
     if (offlineMode) {
       text = "Can't reach the tracker. Showing boxes saved on this device on " + savedTime(offlineSavedAt) +
-        ". Moves you make are saved here and sent when it can be reached." +
+        ". Changes you make are saved here and sent when it can be reached." +
         (waiting ? " Waiting to send: " + plural(waiting, "change") + "." : "");
       $("offlineRetry").textContent = "Try again";
     } else if (waiting) {
