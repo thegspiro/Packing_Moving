@@ -606,6 +606,7 @@
   var SCAN_MODE_MS = 12 * 60 * 60 * 1000;
   var OFFLINE_COPY_KEY = "packingTracker.offlineCopy";   // last box list, for use without the server
   var PENDING_KEY = "packingTracker.pendingMoves";        // moves not yet sent to the server
+  var PENDING_UNPACK_KEY = "packingTracker.pendingUnpacks"; // unpack marks not yet sent
   var OFFLINE_COPY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // same as the 30-day sign-in
   var OFFLINE_RETRY_MS = 30 * 1000;
   var NO_ROOM = "\u0000none";
@@ -750,10 +751,11 @@
       return;
     }
     var waiting = pendingCount();
-    if (waiting && !confirm(plural(waiting, "move") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
+    if (waiting && !confirm(plural(waiting, "change") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
                             " been sent to the tracker yet. Sign out anyway? " + (waiting === 1 ? "It" : "They") +
                             " will be lost.")) return;
     prefRemove(PENDING_KEY);
+    prefRemove(PENDING_UNPACK_KEY);
     prefRemove(OFFLINE_COPY_KEY);
     api("POST", "/api/logout").catch(function () {}).then(function () {
       boxes = [];
@@ -2111,9 +2113,15 @@
 
   // Resolves to { changed, saved }: saved is true when the change was kept on this device.
   function sendUnpack(ids, unpacked) {
+    if (offlineMode || navigator.onLine === false) {
+      return Promise.resolve({ changed: queueUnpacks(ids, unpacked), saved: true });
+    }
     return api("POST", "/api/boxes/unpack", { ids: ids, unpacked: unpacked }).then(function (res) {
       if (!res.changed) throw new ApiError(404, "That box isn't in the tracker anymore.");
       return loadBoxes().then(function () { return { changed: res.changed, saved: false }; });
+    }, function (err) {
+      if (err.status !== 0) throw err;
+      return { changed: queueUnpacks(ids, unpacked), saved: true };
     });
   }
 
@@ -2194,12 +2202,33 @@
     else prefRemove(PENDING_KEY);
   }
 
-  function pendingCount() { return Object.keys(readPending()).length; }
+  // Saved unpack marks: { boxId: { unpacked, from, at } }, the same way: "from" is whether the box
+  // was unpacked before the first saved mark, so going back to it cancels the entry.
+  function readPendingUnpacks() {
+    var pending = null;
+    try { pending = JSON.parse(prefGet(PENDING_UNPACK_KEY) || "{}"); } catch (err) { pending = null; }
+    return pending && typeof pending === "object" && !Array.isArray(pending) ? pending : {};
+  }
+
+  function writePendingUnpacks(pending) {
+    if (Object.keys(pending).length) prefSet(PENDING_UNPACK_KEY, JSON.stringify(pending));
+    else prefRemove(PENDING_UNPACK_KEY);
+  }
+
+  function pendingCount() {
+    return Object.keys(readPending()).length + Object.keys(readPendingUnpacks()).length;
+  }
 
   function applyPending(list) {
     var pending = readPending();
     list.forEach(function (b) {
       if (pending[b.id] && typeof pending[b.id].location === "string") b.location = pending[b.id].location;
+    });
+    var unpacks = readPendingUnpacks();
+    list.forEach(function (b) {
+      var entry = unpacks[b.id];
+      if (!entry || typeof entry.unpacked !== "boolean") return;
+      b.unpacked = entry.unpacked ? (b.unpacked || new Date(entry.at).toISOString()) : "";
     });
   }
 
@@ -2220,6 +2249,33 @@
     render();
     if (viewedBoxId) renderBoxView();
     return queued;
+  }
+
+  function queueUnpacks(ids, unpacked) {
+    var pending = readPendingUnpacks();
+    var queued = 0;
+    ids.forEach(function (id) {
+      var box = findBox(id);
+      if (!box) return;
+      var from = pending[id] ? pending[id].from : !!box.unpacked;
+      if (unpacked === from) delete pending[id];
+      else pending[id] = { unpacked: unpacked, from: from, at: Date.now() };
+      box.unpacked = unpacked ? (box.unpacked || new Date().toISOString()) : "";
+      queued++;
+    });
+    writePendingUnpacks(pending);
+    saveOfflineCopy();
+    render();
+    if (viewedBoxId) renderBoxView();
+    return queued;
+  }
+
+  function dropPendingUnpack(id, sentAt) {
+    var pending = readPendingUnpacks();
+    if (pending[id] && pending[id].at === sentAt) {
+      delete pending[id];
+      writePendingUnpacks(pending);
+    }
   }
 
   // Resolves to { moved, saved }: saved is true when the move was kept on this device.
@@ -2247,35 +2303,47 @@
 
   function flushPending() {
     if (flushing || offlineMode || !authenticated) return Promise.resolve();
-    var pending = readPending();
-    var ids = Object.keys(pending).sort(function (a, b) { return pending[a].at - pending[b].at; });
-    if (!ids.length) return Promise.resolve();
+    // One job per saved change, oldest first: moves, then unpack marks.
+    var jobs = [];
+    var moves = readPending();
+    Object.keys(moves).sort(function (a, b) { return moves[a].at - moves[b].at; }).forEach(function (id) {
+      var entry = moves[id];
+      jobs.push({ id: id, path: "/api/boxes/move", body: { ids: [id], location: entry.location }, count: "moved",
+                  gone: " was deleted before its move to " + entry.location + " could be sent.",
+                  drop: function () { dropPending(id, entry.at); } });
+    });
+    var unpacks = readPendingUnpacks();
+    Object.keys(unpacks).sort(function (a, b) { return unpacks[a].at - unpacks[b].at; }).forEach(function (id) {
+      var entry = unpacks[id];
+      jobs.push({ id: id, path: "/api/boxes/unpack", body: { ids: [id], unpacked: entry.unpacked }, count: "changed",
+                  gone: " was deleted before it could be marked " + (entry.unpacked ? "unpacked." : "still packed."),
+                  drop: function () { dropPendingUnpack(id, entry.at); } });
+    });
+    if (!jobs.length) return Promise.resolve();
     flushing = true;
     var sent = 0, stopped = false, problems = [];
     var chain = Promise.resolve();
-    ids.forEach(function (id) {
+    jobs.forEach(function (job) {
       chain = chain.then(function () {
         if (stopped) return;
-        var entry = pending[id];
-        return api("POST", "/api/boxes/move", { ids: [id], location: entry.location }).then(function (res) {
-          if (!res.moved) {
-            var box = findBox(id);
-            problems.push((box ? "Box " + box.number : "A box") + " was deleted before its move to " +
-                          entry.location + " could be sent.");
+        return api("POST", job.path, job.body).then(function (res) {
+          if (!res[job.count]) {
+            var box = findBox(job.id);
+            problems.push((box ? "Box " + box.number : "A box") + job.gone);
           } else {
             sent++;
           }
-          dropPending(id, entry.at);
+          job.drop();
         }, function (err) {
           if (err.status === 0 || err.status === 401) { stopped = true; return; }
           problems.push(err.message);
-          dropPending(id, entry.at);
+          job.drop();
         });
       });
     });
     return chain.then(function () {
       flushing = false;
-      if (sent) showOfflineNotice("✓ Sent " + plural(sent, "saved move") + " to the tracker.");
+      if (sent) showOfflineNotice("✓ Sent " + plural(sent, "saved change") + " to the tracker.");
       if (problems.length) alert(problems.join("\n"));
       return sent ? loadBoxes() : renderOfflineState();
     }, function (err) {
@@ -2301,10 +2369,10 @@
     if (offlineMode) {
       text = "Can't reach the tracker. Showing boxes saved on this device on " + savedTime(offlineSavedAt) +
         ". Moves you make are saved here and sent when it can be reached." +
-        (waiting ? " Waiting to send: " + plural(waiting, "move") + "." : "");
+        (waiting ? " Waiting to send: " + plural(waiting, "change") + "." : "");
       $("offlineRetry").textContent = "Try again";
     } else if (waiting) {
-      text = plural(waiting, "move") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
+      text = plural(waiting, "change") + " saved on this device " + (waiting === 1 ? "hasn't" : "haven't") +
         " been sent to the tracker yet.";
       $("offlineRetry").textContent = "Send now";
     } else {

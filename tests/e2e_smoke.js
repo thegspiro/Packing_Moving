@@ -687,7 +687,7 @@ function check(cond, msg) {
   await off.click('#bvMoveOtherBtn');
   await off.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
   check((await off.textContent('#bvLocation')) === 'Now at: Garage', 'offline: a move shows straight away');
-  check((await off.textContent('#offlineBannerText')).includes("1 move saved on this device hasn't been sent"),
+  check((await off.textContent('#offlineBannerText')).includes("1 change saved on this device hasn't been sent"),
         'offline: the banner counts the saved move');
   check((await boxById(ids[2])).location === 'New apartment', 'offline: the server is unchanged until it can be reached');
   await off.click('#bvMoveButtons button:has-text("New apartment")');
@@ -697,6 +697,22 @@ function check(cond, msg) {
   await off.click('#bvMoveOtherBtn');
   await off.waitForFunction(() => !document.getElementById('offlineBanner').hidden);
   await off.click('#bvClose');
+
+  // Unpack marks are saved on the device too. Box 3 is row 3, box 60 is row 5.
+  const markOffline = async row => {
+    await off.click('#boxTable tr:nth-child(' + row + ') button:has-text("View")');
+    await off.waitForSelector('#boxDialog[open]');
+    await off.click('#bvUnpackBtn');
+    await off.waitForFunction(() => document.getElementById('bvUnpackStatus').textContent.includes('saved on this device'));
+    await off.click('#bvClose');
+  };
+  await markOffline(3);
+  check((await off.textContent('#boxTable tr:nth-child(3)')).includes('UNPACKED') && (await boxById(ids[3])).unpacked === '',
+        'offline: marking a box unpacked is saved on the device');
+  check((await off.textContent('#offlineBannerText')).includes("2 changes saved on this device haven't been sent"),
+        'offline: the banner counts moves and unpack marks together');
+  await markOffline(5);
+  await apiCall('DELETE', '/api/boxes/' + id60); // deleted on another device meanwhile
 
   // A scanned label opens a new tab: with no connection the saved page and boxes are used.
   await off.evaluate(() => localStorage.setItem('packingTracker.scanMode',
@@ -718,11 +734,15 @@ function check(cond, msg) {
   await off.close();
   await offCtx.setOffline(false);
   await scanTab.evaluate(() => window.dispatchEvent(new Event('online')));
-  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 2 saved moves'));
+  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 3 saved changes'));
   check((await boxById(ids[2])).location === 'Garage' && (await boxById(ids[1024])).location === 'Truck',
         'back online: both saved moves reach the server');
-  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null &&
+                                   localStorage.getItem('packingTracker.pendingUnpacks') === null),
         'back online: nothing is left waiting to send');
+  check(!!(await boxById(ids[3])).unpacked, 'back online: the saved unpack mark reaches the server');
+  check(alerts.filter(a => a.includes('was deleted before it could be marked unpacked')).length === 1,
+        'back online: an unpack mark for a box deleted meanwhile is reported once and dropped');
   await scanTab.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
   if (await scanTab.evaluate(() => document.getElementById('boxDialog').open)) await scanTab.click('#bvClose');
   await scanTab.click('#logoutBtn');
