@@ -1463,10 +1463,20 @@
   // Scan mode decides from the tracker's current copy of the box when it can be reached: another
   // device may have moved or unpacked it since this list was loaded, and Undo must put back what
   // was really there. Without a connection the copy on this device is used.
+  // A change made by hand in the box view while the check is under way wins: the scan then leaves
+  // that box alone (resolves to null) rather than send its older change after it.
+  var manualChanges = Object.create(null);  // box id -> changes started by hand from the box view
+
+  function noteManualChange(id) {
+    manualChanges[id] = (manualChanges[id] || 0) + 1;
+  }
+
   function freshScannedBox(id) {
+    var changes = manualChanges[id] || 0;
     var fresh = offlineMode || navigator.onLine === false ? Promise.resolve() :
       loadBoxes().catch(function (err) { if (err.status !== 0) throw err; });
     return fresh.then(function () {
+      if ((manualChanges[id] || 0) !== changes) return null;
       var box = findBox(id);
       if (!box) throw new ApiError(404, "That box isn't in the tracker anymore.");
       return box;
@@ -1478,6 +1488,10 @@
     showScanResult("Moving to " + target + "…", target, null);
     freshScannedBox(id)
       .then(function (box) {
+        if (!box) {
+          if (viewedBoxId === id) $("bvScanResult").hidden = true;
+          return;
+        }
         if (box.location === target) {
           if (viewedBoxId === id) showScanResult("Already at " + target, target, null);
           return;
@@ -1501,6 +1515,10 @@
     showScanResult("Marking unpacked…", "", null, "unpack");
     freshScannedBox(id)
       .then(function (box) {
+        if (!box) {
+          if (viewedBoxId === id) $("bvScanResult").hidden = true;
+          return;
+        }
         if (box.unpacked) {
           if (viewedBoxId === id) showScanResult("Already unpacked", "", null, "unpack");
           return;
@@ -2125,6 +2143,7 @@
     }
     var buttons = $("boxDialog").querySelectorAll("button");
     buttons.forEach(function (b) { b.disabled = true; });
+    noteManualChange(id);
     sendMove([id], loc)
       .then(function (res) {
         if (viewedBoxId !== id) return;
@@ -2221,6 +2240,7 @@
   function markViewedBox(unpacked) {
     var id = viewedBoxId;
     if (!id) return;
+    noteManualChange(id);
     $("bvUnpackStatus").textContent = "";
     $("bvUnpackBtn").disabled = true;
     $("bvRepackBtn").disabled = true;

@@ -709,6 +709,48 @@ function check(cond, msg) {
   await apiCall('POST', '/api/boxes/move', { ids: [id60], location: 'Truck' });
   await page.click('#refreshBtn');
 
+  // A change made by hand in the box view while the scan is still checking the tracker wins: the
+  // scan doesn't send its older change after it. The scan's check is held until then.
+  const holdScanCheck = async () => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/boxes', async route => { await held; await route.continue(); }, { times: 1 });
+    return release;
+  };
+  const scanWith = setting => page.evaluate(s => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify(Object.assign({ until: Date.now() + 60000 }, s))), setting);
+  await scanWith({ kind: 'move', target: 'Garage' });
+  let releaseCheck = await holdScanCheck();
+  await scanTo(id60);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Moving to Garage'));
+  await page.fill('#bvMoveOther', 'Old apartment');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent === '✓ Moved to Old apartment');
+  releaseCheck();
+  await page.waitForTimeout(500);
+  check((await boxById(id60)).location === 'Old apartment',
+        'a move made by hand while a scan is still checking the tracker is kept');
+  await page.click('#bvClose');
+  await scanWith({ kind: 'unpack' });
+  releaseCheck = await holdScanCheck();
+  await scanTo(id60);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Marking unpacked'));
+  await page.click('#bvUnpackBtn');
+  await page.waitForSelector('#bvRepackBtn', { state: 'visible' });
+  await page.waitForFunction(() => !document.getElementById('bvRepackBtn').disabled);
+  await page.click('#bvRepackBtn');
+  await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
+  await page.waitForFunction(() => !document.getElementById('bvUnpackBtn').disabled);
+  releaseCheck();
+  await page.waitForTimeout(500);
+  check((await boxById(id60)).unpacked === '',
+        'Not unpacked tapped by hand while a scan is still checking the tracker is kept');
+  await page.click('#bvClose');
+  await page.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+  await apiCall('POST', '/api/boxes/unpack', { ids: [id60], unpacked: false });
+  await apiCall('POST', '/api/boxes/move', { ids: [id60], location: 'Truck' });
+  await page.click('#refreshBtn');
+
   // Room-by-room progress in the Moving day panel (boxes 1, 2 and 50 are unpacked by now).
   await apiCall('POST', '/api/boxes/unpack', { ids: [ids[1024]], unpacked: true });
   await page.click('#refreshBtn');
