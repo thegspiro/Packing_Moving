@@ -190,13 +190,21 @@ than risk your data; restore a backup or reinstall the newer version.
 
 ### Going back to an older version
 
-Two updates have changed the database: photos (database version 2) and label
-reprint flags (version 3). To go back to a version from before them anyway,
-**export a backup first** and stop the tracker. Then undo the changes, newest
-first, until you reach the version you want.
+Three updates have changed the database: photos (database version 2), label
+reprint flags (version 3) and unpacking status (version 4). To go back to a
+version from before them anyway, **export a backup first** and stop the
+tracker. Then undo the changes, newest first, until you reach the version you
+want.
 
-**Before reprint flags** (version 3 to 2): this removes the record of which
-labels need printing; boxes and photos are kept.
+**Before unpacking status** (version 4 to 3): this forgets which boxes were
+marked unpacked; boxes, photos and label flags are kept.
+
+```bash
+docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('ALTER TABLE boxes DROP COLUMN unpacked; PRAGMA user_version = 3;'); c.close()"
+```
+
+**Before reprint flags** (version 3 to 2, after the step above): this removes
+the record of which labels need printing; boxes and photos are kept.
 
 ```bash
 docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io/thegspiro/packing_moving:latest python3 -c "import sqlite3; c = sqlite3.connect('/data/tracker.db'); c.executescript('ALTER TABLE boxes DROP COLUMN content_rev; ALTER TABLE boxes DROP COLUMN label_rev; ALTER TABLE boxes DROP COLUMN label_url; ALTER TABLE boxes DROP COLUMN label_printed; PRAGMA user_version = 2;'); c.close()"

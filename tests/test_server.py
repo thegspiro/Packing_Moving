@@ -683,7 +683,103 @@ class LabelTests(ServerTestCase):
         self.assertEqual([self.status(n) for n in range(1, 6)], expected)
 
 
+class UnpackTests(ServerTestCase):
+    """Marking boxes unpacked: its own request, never an edit of the box."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+
+    def unpack(self, *ids, unpacked=True):
+        return self.request("POST", "/api/boxes/unpack", {"ids": list(ids), "unpacked": unpacked})
+
+    def box(self, number=1):
+        _, data = self.request("GET", "/api/boxes")
+        return next(b for b in data["boxes"] if b["number"] == number)
+
+    def test_mark_and_clear(self):
+        box = self.add_box(1)[1]["box"]
+        self.assertEqual(box["unpacked"], "")
+        res, data = self.unpack(box["id"])
+        self.assertEqual((res.status, data), (200, {"changed": 1}))
+        datetime.fromisoformat(self.box()["unpacked"])
+        res, data = self.unpack(box["id"], unpacked=False)
+        self.assertEqual((res.status, data), (200, {"changed": 1}))
+        self.assertEqual(self.box()["unpacked"], "")
+
+    def test_marking_again_keeps_the_original_time(self):
+        box = self.add_box(1)[1]["box"]
+        self.unpack(box["id"])
+        first = self.box()["unpacked"]
+        self.unpack(box["id"])
+        self.assertEqual(self.box()["unpacked"], first)
+
+    def test_unpacking_is_not_an_edit(self):
+        box = self.add_box(1)[1]["box"]
+        self.request("POST", "/api/boxes/labels", {"ids": [box["id"]]})
+        before = self.box()
+        self.unpack(box["id"])
+        after = self.box()
+        self.assertEqual((after["rev"], after["location"], after["labelStatus"]),
+                         (before["rev"], before["location"], "current"))
+        # A device whose edit form was opened before the box was marked unpacked can still save.
+        res, data = self.request("PUT", "/api/boxes/" + box["id"],
+                                 {"number": 1, "location": "Truck", "rev": before["rev"]})
+        self.assertEqual(res.status, 200)
+        self.assertTrue(data["box"]["unpacked"])
+
+    def test_unpack_request_checks(self):
+        box = self.add_box(1)[1]["box"]
+        bad = [{"ids": [], "unpacked": True}, {"ids": [box["id"]]}, {"ids": [box["id"]], "unpacked": "yes"},
+               {"ids": ["bad id!"], "unpacked": True}, []]
+        for body in bad:
+            self.assertEqual(self.request("POST", "/api/boxes/unpack", body)[0].status, 400, body)
+        res, _ = self.request("POST", "/api/boxes/unpack", {"ids": [box["id"]], "unpacked": True},
+                              headers={"X-Requested-With": ""})
+        self.assertEqual(res.status, 403)
+        self.assertEqual(self.box()["unpacked"], "")
+        self.assertEqual(self.unpack("no-such-box", box["id"])[1], {"changed": 1})
+        self.cookie = None
+        self.assertEqual(self.unpack(box["id"])[0].status, 401)
+
+    def test_backups_keep_unpacked(self):
+        when = "2026-11-01T10:00:00+00:00"
+        values = [when, "", "garbage", 5, "x" * 100]
+        boxes = [{"id": "u%d" % n, "number": n, "location": "X", "unpacked": v}
+                 for n, v in enumerate(values, start=1)]
+        self.assertEqual(self.request("POST", "/api/import", {"boxes": boxes})[0].status, 200)
+        expected = [when, "", "", "", ""]
+        self.assertEqual([self.box(n)["unpacked"] for n in range(1, 6)], expected)
+        _, exported = self.request("GET", "/api/export")
+        self.assertEqual([b["unpacked"] for b in exported["boxes"]], expected)
+        self.request("POST", "/api/import", exported)
+        self.assertEqual([self.box(n)["unpacked"] for n in range(1, 6)], expected)
+        _, zipped = self.request_bytes("GET", "/api/export/full")
+        res, _ = self.request("POST", "/api/import/full", raw_body=zipped,
+                              headers={"Content-Type": "application/zip"})
+        self.assertEqual(res.status, 200)
+        self.assertEqual([self.box(n)["unpacked"] for n in range(1, 6)], expected)
+
+
 class PersistenceTests(unittest.TestCase):
+    def test_upgrades_version_3_database_boxes_start_packed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "tracker.db")
+            conn = sqlite3.connect(db)
+            conn.executescript(server.MIGRATIONS[0] + server.MIGRATIONS[1] + server.MIGRATIONS[2] +
+                               "PRAGMA user_version = 3;")
+            conn.execute("INSERT INTO boxes (id, number, location, room, contents, notes, fragile, "
+                         "open_first, rev, updated) VALUES ('v3-box', 2, 'Truck', '', '[]', '', 0, 0, 4, "
+                         "'2026-01-01T00:00:00+00:00')")
+            conn.commit()
+            conn.close()
+            box = server.Store(db).list_boxes()[0]
+            self.assertEqual((box["number"], box["rev"], box["unpacked"], box["labelStatus"]),
+                             (2, 4, "", "current"))
+            conn = sqlite3.connect(db)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+            conn.close()
+
     def test_upgrades_version_2_database_labels_start_current(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "tracker.db")
@@ -700,7 +796,7 @@ class PersistenceTests(unittest.TestCase):
             store.move_boxes(["old-box"], "New apartment")
             self.assertEqual(store.list_boxes()[0]["labelStatus"], "outdated")
             conn = sqlite3.connect(db)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], len(server.MIGRATIONS))
             conn.close()
 
     def test_upgrades_version_1_database_keeping_boxes(self):
@@ -719,7 +815,7 @@ class PersistenceTests(unittest.TestCase):
                 "id": "old-box", "number": 7, "location": "Truck", "room": "Office",
                 "contents": ["Files"], "notes": "Heavy", "fragile": True, "openFirst": False,
                 "rev": 3, "updated": "2026-01-01T00:00:00+00:00", "photos": [],
-                "labelStatus": "current", "labelPrinted": ""}])
+                "labelStatus": "current", "labelPrinted": "", "unpacked": ""}])
             conn = sqlite3.connect(db)
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], len(server.MIGRATIONS))
             self.assertIsNotNone(conn.execute(
