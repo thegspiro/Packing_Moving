@@ -158,7 +158,8 @@
   .checklist tr { break-inside: avoid; }
   .checklist .cl-tick { width: 0.3in; }
   .checklist .cl-tick span { display: inline-block; width: 0.18in; height: 0.18in; border: 1.5px solid #000; }
-  .checklist .cl-box { white-space: nowrap; font-weight: 700; }
+  /* Markers (OPEN FIRST, FRAGILE, UNPACKED) wrap onto more lines instead of spilling into Contents. */
+  .checklist .cl-box { font-weight: 700; }
   .scan-banner {
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
     padding: 10px 20px; background: #fef3c7; border-bottom: 1px solid #f59e0b; font-weight: 600;
@@ -1104,8 +1105,10 @@
   }
 
   // ---------- List rendering ----------
+  // Maps keyed by names people type use Object.create(null), so a name such as "constructor" or
+  // "__proto__" is an ordinary key rather than a built-in object property.
   function uniqueSorted(values) {
-    var set = {};
+    var set = Object.create(null);
     values.forEach(function (v) { if (v) set[v] = true; });
     return Object.keys(set).sort(function (a, b) { return a.localeCompare(b); });
   }
@@ -1294,7 +1297,7 @@
     $("mdSummary").textContent = (shown ? shown + " \u00b7 " : "\u2014 ") + summary;
     var done = countWhere(function (b) { return !!b.unpacked; });
     $("mdUnpackTitle").textContent = "Unpacking \u2014 " + done + " of " + boxes.length + " boxes unpacked";
-    var groups = {}; // keyed by destination room; "" = no room set
+    var groups = Object.create(null); // keyed by destination room; "" = no room set
     boxes.forEach(function (b) { (groups[b.room] = groups[b.room] || []).push(b); });
     Object.keys(groups).sort(function (a, b) {
       if (!a || !b) return a ? -1 : (b ? 1 : 0); // "No room set" last
@@ -1356,7 +1359,7 @@
       return;
     }
     $("mdCount").textContent = progress + ". Not there yet, by where they are now:";
-    var groups = {};
+    var groups = Object.create(null);
     boxes.forEach(function (b) {
       if (b.location !== dest) (groups[b.location] = groups[b.location] || []).push(b);
     });
@@ -1457,21 +1460,35 @@
     $("bvScanProgress").textContent = there + " of " + boxes.length + " boxes at " + scanResultTarget;
   }
 
+  // Scan mode decides from the tracker's current copy of the box when it can be reached: another
+  // device may have moved or unpacked it since this list was loaded, and Undo must put back what
+  // was really there. Without a connection the copy on this device is used.
+  function freshScannedBox(id) {
+    var fresh = offlineMode || navigator.onLine === false ? Promise.resolve() :
+      loadBoxes().catch(function (err) { if (err.status !== 0) throw err; });
+    return fresh.then(function () {
+      var box = findBox(id);
+      if (!box) throw new ApiError(404, "That box isn't in the tracker anymore.");
+      return box;
+    });
+  }
+
   function scanMove(id, target) {
-    var box = findBox(id);
-    if (!box) return;
-    if (box.location === target) {
-      showScanResult("Already at " + target, target, null);
-      return;
-    }
-    var from = box.location;
+    if (!findBox(id)) return;
     showScanResult("Moving to " + target + "…", target, null);
-    sendMove([id], target)
-      .then(function (res) {
-        if (viewedBoxId === id) {
-          showScanResult("✓ Moved to " + target + " (was at " + from + ")" + (res.saved ? SAVED_NOTE : ""),
-                         target, { id: id, from: from, to: target });
+    freshScannedBox(id)
+      .then(function (box) {
+        if (box.location === target) {
+          if (viewedBoxId === id) showScanResult("Already at " + target, target, null);
+          return;
         }
+        var from = box.location;
+        return sendMove([id], target).then(function (res) {
+          if (viewedBoxId === id) {
+            showScanResult("✓ Moved to " + target + " (was at " + from + ")" + (res.saved ? SAVED_NOTE : ""),
+                           target, { id: id, from: from, to: target });
+          }
+        });
       })
       .catch(function (err) {
         if (viewedBoxId === id) $("bvScanResult").hidden = true;
@@ -1480,18 +1497,19 @@
   }
 
   function scanUnpack(id) {
-    var box = findBox(id);
-    if (!box) return;
-    if (box.unpacked) {
-      showScanResult("Already unpacked", "", null, "unpack");
-      return;
-    }
-    showScanResult("Marking unpacked\u2026", "", null, "unpack");
-    sendUnpack([id], true)
-      .then(function (res) {
-        if (viewedBoxId === id) {
-          showScanResult("\u2713 Marked unpacked" + (res.saved ? SAVED_NOTE : ""), "", { id: id, kind: "unpack" }, "unpack");
+    if (!findBox(id)) return;
+    showScanResult("Marking unpacked…", "", null, "unpack");
+    freshScannedBox(id)
+      .then(function (box) {
+        if (box.unpacked) {
+          if (viewedBoxId === id) showScanResult("Already unpacked", "", null, "unpack");
+          return;
         }
+        return sendUnpack([id], true).then(function (res) {
+          if (viewedBoxId === id) {
+            showScanResult("✓ Marked unpacked" + (res.saved ? SAVED_NOTE : ""), "", { id: id, kind: "unpack" }, "unpack");
+          }
+        });
       })
       .catch(function (err) {
         if (viewedBoxId === id) $("bvScanResult").hidden = true;
@@ -2397,6 +2415,7 @@
       var entry = moves[id];
       jobs.push({ id: id, path: "/api/boxes/move", body: { ids: [id], location: entry.location }, count: "moved",
                   gone: " was deleted before its move to " + entry.location + " could be sent.",
+                  current: function () { var now = readPending()[id]; return !!now && now.at === entry.at; },
                   drop: function () { dropPending(id, entry.at); } });
     });
     var unpacks = readPendingUnpacks();
@@ -2404,6 +2423,7 @@
       var entry = unpacks[id];
       jobs.push({ id: id, path: "/api/boxes/unpack", body: { ids: [id], unpacked: entry.unpacked }, count: "changed",
                   gone: " was deleted before it could be marked " + (entry.unpacked ? "unpacked." : "still packed."),
+                  current: function () { var now = readPendingUnpacks()[id]; return !!now && now.at === entry.at; },
                   drop: function () { dropPendingUnpack(id, entry.at); } });
     });
     if (!jobs.length) return Promise.resolve();
@@ -2412,7 +2432,9 @@
     var chain = Promise.resolve();
     jobs.forEach(function (job) {
       chain = chain.then(function () {
-        if (stopped) return;
+        // Skip a change that was replaced or sent straight away (e.g. a correction tapped while
+        // earlier changes were still being sent): sending it now would undo the newer one.
+        if (stopped || !job.current()) return;
         return api("POST", job.path, job.body).then(function (res) {
           if (!res[job.count]) {
             var box = findBox(job.id);
@@ -2529,7 +2551,7 @@
     sheet.appendChild(el("h1", { text: "Moving day checklist" }));
     sheet.appendChild(el("p", { text: boxes.length + (boxes.length === 1 ? " box" : " boxes") +
       " · printed " + new Date().toLocaleString() + (dest ? " · tick each box when it reaches " + dest : "") }));
-    var groups = {};
+    var groups = Object.create(null);
     boxes.forEach(function (b) {
       var room = b.room || "No room set";
       (groups[room] = groups[room] || []).push(b);
