@@ -561,6 +561,9 @@ function check(cond, msg) {
     return res.json();
   }, [method, url, body]);
   const rowText = n => page.textContent('#boxTable tr:nth-child(' + n + ')');
+  check(await page.evaluate(() => document.getElementById('mdUnpacking').hidden &&
+                                  !document.getElementById('mdSummary').textContent.includes('unpacked')),
+        'the Unpacking part of the Moving day panel stays hidden until a box is unpacked');
   await page.click('#boxTable tr:nth-child(3) button:has-text("View")');
   await page.waitForSelector('#boxDialog[open]');
   const labelBefore = (await boxById(ids[3])).labelStatus;
@@ -643,6 +646,30 @@ function check(cond, msg) {
   await page.waitForFunction(() => !document.getElementById('scanBanner').hidden);
   await page.click('#scanBannerStop');
 
+  // Room-by-room progress in the Moving day panel (boxes 1, 2 and 50 are unpacked by now).
+  await apiCall('POST', '/api/boxes/unpack', { ids: [ids[1024]], unpacked: true });
+  await page.click('#refreshBtn');
+  await page.evaluate(() => { document.getElementById('movingDay').open = true; });
+  await page.waitForFunction(() => !document.getElementById('mdUnpacking').hidden &&
+    document.getElementById('mdUnpackTitle').textContent.includes('4 of 6'));
+  const unpackTitle = await page.textContent('#mdUnpackTitle');
+  const mdSummary = await page.textContent('#mdSummary');
+  check(unpackTitle === 'Unpacking \u2014 4 of 6 boxes unpacked' && mdSummary.includes('4 of 6 unpacked'),
+        'the panel counts unpacked boxes (' + unpackTitle + ' | ' + mdSummary + ')');
+  const roomRows = await page.$$eval('#mdRooms .md-room', rows => rows.map(r => ({
+    name: r.querySelector('.md-room-name').textContent,
+    count: r.querySelector('.md-room-count').textContent,
+    packed: [...r.querySelectorAll('.md-room-packed button')].map(b => b.textContent) })));
+  check(JSON.stringify(roomRows) === JSON.stringify([
+    { name: 'Kitchen', count: '0 of 1', packed: ['#3 \u00b7 Garage'] },
+    { name: 'Master bedroom walk-in closet', count: '1 of 1 \u2713', packed: [] },
+    { name: 'No room set', count: '3 of 4', packed: ['#60 \u00b7 Truck'] }]),
+        'progress for each destination room, with the boxes still packed (' + JSON.stringify(roomRows) + ')');
+  await page.click('#mdRooms button:has-text("#3")');
+  await page.waitForSelector('#boxDialog[open]');
+  check((await page.textContent('#bvTitle')) === 'Box 3', 'tapping a still-packed box opens it');
+  await page.click('#bvClose');
+
   // ---------- Moving day without the server ----------
   // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
   // would over HTTPS. Boxes now: 1, 2, 1024 at New apartment; 3 at Garage; 50, 60 at Truck.
@@ -669,11 +696,14 @@ function check(cond, msg) {
   const sheet = await off.evaluate(() => ({
     rows: document.querySelectorAll('#printArea .checklist tr').length - document.querySelectorAll('#printArea .checklist table').length,
     groups: [...document.querySelectorAll('#printArea .checklist h2')].map(h => h.textContent),
+    boxCells: [...document.querySelectorAll('#printArea .checklist td.cl-box')].map(td => td.textContent),
     pageSize: document.getElementById('pageSizeStyle').textContent, printed: window.__printed }));
   check(sheet.printed && sheet.rows === 6 && sheet.pageSize.includes('size: auto'),
         'Print checklist lists every box on regular paper (' + sheet.rows + ' rows)');
   check(sheet.groups.includes('Kitchen (1)') && sheet.groups.includes('No room set (4)'),
         'checklist is grouped by room (' + sheet.groups.join(', ') + ')');
+  check(sheet.boxCells.some(t => /^#1\b/.test(t) && t.includes('UNPACKED')),
+        'the checklist marks unpacked boxes (' + sheet.boxCells.join(', ') + ')');
   const labelQuestions = alerts.filter(a => a.includes('print OK?')).length;
   await off.evaluate(() => window.dispatchEvent(new Event('afterprint')));
   await off.waitForTimeout(200);

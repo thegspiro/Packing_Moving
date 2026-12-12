@@ -128,6 +128,17 @@
     margin: 12px 0 6px; font-size: .8rem; text-transform: uppercase; color: var(--muted); letter-spacing: .03em;
   }
   .md-boxes { display: flex; flex-wrap: wrap; gap: 6px; }
+  .md-unpacking h3 {
+    margin: 18px 0 6px; font-size: .85rem; text-transform: uppercase; color: var(--muted); letter-spacing: .03em;
+  }
+  .md-room { padding: 8px 0; border-top: 1px solid var(--border); }
+  .md-room-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(60px, 140px) auto; gap: 10px; align-items: center; }
+  .md-room-name { font-weight: 600; overflow-wrap: anywhere; }
+  .md-room-head progress { width: 100%; height: 12px; }
+  .md-room-count { white-space: nowrap; font-size: .9rem; }
+  .md-room-packed {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: .85rem; color: var(--muted);
+  }
   .scan-banner.offline { background: #e0f2fe; border-bottom-color: #38bdf8; }
   /* Printable moving-day checklist (only shown when printing) */
   .checklist { color: #000; font-family: Arial, Helvetica, sans-serif; font-size: 10pt; }
@@ -373,6 +384,10 @@
       <progress id="mdProgress" max="1" value="0" aria-label="Boxes at the destination"></progress>
       <div class="md-count" id="mdCount"></div>
       <div id="mdMissing"></div>
+      <div class="md-unpacking" id="mdUnpacking" hidden>
+        <h3 id="mdUnpackTitle"></h3>
+        <div id="mdRooms"></div>
+      </div>
     </div>
   </details>
 
@@ -1258,6 +1273,64 @@
 
   // ---------- Moving day panel ----------
   function renderMovingDay() {
+    renderMovingDayLocations();
+    renderUnpacking();
+  }
+
+  function unpackedSummary() {
+    var done = countWhere(function (b) { return !!b.unpacked; });
+    return done ? done + " of " + boxes.length + " unpacked" : "";
+  }
+
+  // Unpacking progress for each destination room, shown once at least one box is unpacked.
+  function renderUnpacking() {
+    var summary = unpackedSummary();
+    var rooms = $("mdRooms");
+    rooms.textContent = "";
+    $("mdUnpacking").hidden = !summary;
+    if (!summary) return;
+    var shown = $("mdSummary").textContent;
+    $("mdSummary").textContent = (shown ? shown + " \u00b7 " : "\u2014 ") + summary;
+    var done = countWhere(function (b) { return !!b.unpacked; });
+    $("mdUnpackTitle").textContent = "Unpacking \u2014 " + done + " of " + boxes.length + " boxes unpacked";
+    var groups = {}; // keyed by destination room; "" = no room set
+    boxes.forEach(function (b) { (groups[b.room] = groups[b.room] || []).push(b); });
+    Object.keys(groups).sort(function (a, b) {
+      if (!a || !b) return a ? -1 : (b ? 1 : 0); // "No room set" last
+      return a.localeCompare(b);
+    }).forEach(function (room) {
+      var list = groups[room];
+      var name = room || "No room set";
+      var unpacked = list.filter(function (b) { return !!b.unpacked; }).length;
+      var row = el("div", { className: "md-room" });
+      var head = el("div", { className: "md-room-head" });
+      head.appendChild(el("span", { className: "md-room-name", text: name }));
+      var bar = el("progress");
+      bar.max = list.length;
+      bar.value = unpacked;
+      bar.setAttribute("aria-label", name + ": boxes unpacked");
+      head.appendChild(bar);
+      head.appendChild(el("span", { className: "md-room-count",
+        text: unpacked + " of " + list.length + (unpacked === list.length ? " \u2713" : "") }));
+      row.appendChild(head);
+      var packed = list.filter(function (b) { return !b.unpacked; });
+      if (packed.length) {
+        var line = el("div", { className: "md-room-packed" });
+        line.appendChild(el("span", { text: "still packed:" }));
+        packed.sort(function (a, b) { return a.number - b.number; }).forEach(function (b) {
+          var btn = el("button", { type: "button", className: "small", text: "#" + b.number + " \u00b7 " + b.location });
+          btn.setAttribute("aria-label", "Open box " + b.number);
+          btn.addEventListener("click", function () { showBoxView(b.id); });
+          line.appendChild(btn);
+        });
+        row.appendChild(line);
+      }
+      rooms.appendChild(row);
+    });
+  }
+
+  // Where the boxes are, for the destination being tracked.
+  function renderMovingDayLocations() {
     var dest = cleanString($("mdDestination").value, MAX_LOCATION);
     var missing = $("mdMissing");
     missing.textContent = "";
@@ -2459,7 +2532,7 @@
         tick.appendChild(el("span"));
         tr.appendChild(tick);
         tr.appendChild(el("td", { className: "cl-box", text: "#" + b.number +
-          (b.openFirst ? " OPEN FIRST" : "") + (b.fragile ? " FRAGILE" : "") }));
+          (b.openFirst ? " OPEN FIRST" : "") + (b.fragile ? " FRAGILE" : "") + (b.unpacked ? " UNPACKED" : "") }));
         var items = b.contents.slice(0, 8).join(", ");
         if (b.contents.length > 8) items += ", + " + (b.contents.length - 8) + " more";
         tr.appendChild(el("td", { text: b.contents.length ? items : "(empty)" }));

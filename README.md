@@ -301,9 +301,40 @@ Scan mode is saved on each phone separately, so two helpers can load the truck
 and unload at the new place at the same time. Only scanning a label or tapping
 a tag moves a box; opening one with **View** in the list never does.
 
-**Unpacking:** in the box list, **Show → Open first** lists the boxes to open
-first, and **Show → Fragile** the ones to handle with care. Searching for
-"open first" or "fragile" finds them too.
+### Unpacking
+
+In the box list, **Show → Open first** lists the boxes to open first, and
+**Show → Fragile** the ones to handle with care. Searching for "open first" or
+"fragile" finds them too.
+
+Once a box is emptied, mark it unpacked:
+
+- **One box:** open it (scan its label or tap **View**) and tap **Mark
+  unpacked**, right under Move to. The box view then shows when it was
+  unpacked; **Not unpacked** undoes a mistake.
+- **Several at once:** tick them in the box list and click **Mark selected
+  unpacked**. Handy after updating, since every existing box starts out as
+  still packed.
+- **A stack of emptied boxes:** in any box's view, under **Scan mode**, choose
+  **Mark scanned boxes unpacked** and **Start**. Every label you scan (or NFC
+  tag you tap) on that phone is marked unpacked straight away, with **Undo**;
+  a box that already is says "Already unpacked". The same yellow banner,
+  **Stop scan mode** and 12-hour switch-off apply.
+
+Unpacked boxes stay in the list with a green **UNPACKED** tag, so searching
+still tells you where things went. **Show → Still packed** and **Show →
+Unpacked** split the list.
+
+Once the first box is unpacked, the Moving day panel adds an **Unpacking**
+part: how many boxes are unpacked overall (also on the panel's summary line),
+and for each destination room a progress bar, "3 of 5" (✓ when done) and the
+boxes still packed, with where each is now — "#4 · Storage unit" means it
+isn't even in the house yet. Tap one to open it. The printed checklist marks
+unpacked boxes too.
+
+Marking a box unpacked doesn't change its location or flag its label for
+reprinting, and without a connection to the tracker it is saved on the phone
+and sent later, like moves.
 
 ### When the tracker can't be reached
 
@@ -313,12 +344,13 @@ network yet. The tracker keeps working as far as it can:
 - **Print checklist** (in the Moving day panel) prints every box on ordinary
   paper, grouped by room, with a tick box, contents, where it is now and notes.
   Works no matter what.
-- **Moves are saved on the phone.** Each signed-in phone or computer keeps a
-  copy of the box list. A move it can't send (a Move button, scan mode, Undo or
-  **Move selected**) is saved there and sent by itself once the tracker can be
-  reached again; a blue banner shows how many are waiting, with **Send now**. As
-  with any move, the last one sent wins. Moving a box back to where it was
-  cancels its saved move.
+- **Moves and unpack marks are saved on the phone.** Each signed-in phone or
+  computer keeps a copy of the box list. A move or unpack mark it can't send (a
+  Move button, Mark unpacked, scan mode, Undo, **Move selected** or **Mark
+  selected unpacked**) is saved there and sent by itself once the tracker can be
+  reached again; a blue banner shows how many changes are waiting, with **Send
+  now**. As with any change, the last one sent wins. Moving a box back to where
+  it was, or un-marking it, cancels its saved change.
 - **Scanning labels with no connection needs HTTPS.** Scanning opens a new
   browser tab, and phones can only open the tracker without a connection if it
   is served over `https://`. Then the page and the saved box list open as
