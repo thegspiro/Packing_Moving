@@ -525,6 +525,8 @@ function check(cond, msg) {
   await page.click('#saveBtn');
   await page.waitForSelector(row60);
   check((await page.textContent(row60)).includes('NOT PRINTED'), 'a new box shows NOT PRINTED');
+  const printTagDisplay = await page.$eval(row60 + ' span.tag >> text=NOT PRINTED', el => getComputedStyle(el).display);
+  check(printTagDisplay === 'inline-block', 'the NOT PRINTED tag is a small tag like the others (display: ' + printTagDisplay + ')');
   await page.click(row60 + ' button:has-text("Print")');
   await page.check('input[name="labelSize"][value="2x1"]');
   await page.click('#sizeDialog button[value="print"]');

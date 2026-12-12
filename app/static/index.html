@@ -92,7 +92,7 @@
     margin: 2px 0 0 4px; vertical-align: middle;
   }
   .tag.first { background: #dbeafe; color: #1e40af; }
-  .tag.label { background: #fef3c7; color: #92400e; }
+  .tag.reprint { background: #fef3c7; color: #92400e; }
   .tag.unpacked { background: #dcfce7; color: #166534; }
   .empty { text-align: center; color: var(--muted); padding: 30px 0; }
   .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1772,9 +1772,9 @@
 
   function appendLabelTag(parent, box) {
     if (box.labelStatus === "outdated") {
-      parent.appendChild(el("span", { className: "tag label", text: "REPRINT LABEL" }));
+      parent.appendChild(el("span", { className: "tag reprint", text: "REPRINT LABEL" }));
     } else if (box.labelStatus === "never") {
-      parent.appendChild(el("span", { className: "tag label", text: "NOT PRINTED" }));
+      parent.appendChild(el("span", { className: "tag reprint", text: "NOT PRINTED" }));
     }
   }
 
