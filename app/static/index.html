@@ -286,6 +286,11 @@
   #boxDialog h3:focus { outline: none; }
 
   #boxDialog .bv-add-photo { margin-top: 8px; }
+  #boxDialog .scan-kind { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  #boxDialog .scan-kind label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 1rem; font-weight: 400; white-space: nowrap; }
+  #boxDialog .scan-kind input[type="radio"] { width: auto; margin: 0; }
+  #boxDialog .scan-kind input[type="text"] { flex: 1 1 auto; min-width: 0; }
+  #boxDialog #bvScanStart { margin-top: 10px; }
   #boxDialog .unpacked-info {
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
     padding: 10px 12px; border-radius: 8px; background: #ecfdf3; border: 1px solid #6ce9a6;
@@ -507,13 +512,17 @@
   <div class="bv-section">
     <h4>Scan mode</h4>
     <div id="bvScanOff">
-      <div class="hint">Move every box this device scans to one place, e.g. while loading the truck.
-        Turns itself off after 12 hours.</div>
-      <div class="bv-move-other">
+      <div class="hint">Do the same thing to every box this device scans, e.g. while loading the truck or
+        unpacking. Turns itself off after 12 hours.</div>
+      <div class="scan-kind">
+        <label><input type="radio" name="scanKind" value="move" checked> Move scanned boxes to</label>
         <input type="text" id="bvScanTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
                aria-label="Move every scanned box to">
-        <button type="button" id="bvScanStart">Start</button>
       </div>
+      <div class="scan-kind">
+        <label><input type="radio" name="scanKind" value="unpack"> Mark scanned boxes unpacked</label>
+      </div>
+      <button type="button" id="bvScanStart">Start</button>
     </div>
     <div id="bvScanOn" hidden>
       <div id="bvScanStatus"></div>
@@ -1303,13 +1312,15 @@
     if (!raw) return null;
     var mode = null;
     try { mode = JSON.parse(raw); } catch (err) { mode = null; }
-    var target = mode ? cleanString(mode.target, MAX_LOCATION) : "";
+    var kind = mode && mode.kind === "unpack" ? "unpack" : "move";
+    var target = mode && kind === "move" ? cleanString(mode.target, MAX_LOCATION) : "";
     var now = Date.now();
-    if (!target || typeof mode.until !== "number" || mode.until <= now || mode.until > now + SCAN_MODE_MS) {
+    if (!mode || (kind === "move" && !target) || typeof mode.until !== "number" ||
+        mode.until <= now || mode.until > now + SCAN_MODE_MS) {
       prefRemove(SCAN_KEY);
       return null;
     }
-    return { target: target, until: mode.until };
+    return { kind: kind, target: target, until: mode.until };
   }
 
   function clockTime(ms) {
@@ -1326,15 +1337,16 @@
     $("bvScanOff").hidden = !!mode;
     $("bvScanOn").hidden = !mode;
     if (!mode) return;
-    $("scanBannerText").textContent = "Scan mode is on: every label this device scans moves that box to " +
-      mode.target + ". Turns off at " + clockTime(mode.until) + ".";
-    $("bvScanStatus").textContent = "On: scanned boxes move to " + mode.target + " until " +
-      clockTime(mode.until) + ".";
+    var what = mode.kind === "unpack" ? "marks that box unpacked" : "moves that box to " + mode.target;
+    $("scanBannerText").textContent = "Scan mode is on: every label this device scans " + what +
+      ". Turns off at " + clockTime(mode.until) + ".";
+    $("bvScanStatus").textContent = (mode.kind === "unpack" ? "On: scanned boxes are marked unpacked" :
+      "On: scanned boxes move to " + mode.target) + " until " + clockTime(mode.until) + ".";
   }
 
-  function startScanMode(target) {
-    prefSet(SCAN_KEY, JSON.stringify({ target: target, until: Date.now() + SCAN_MODE_MS }));
-    setMovingDayDestination(target);
+  function startScanMode(kind, target) {
+    prefSet(SCAN_KEY, JSON.stringify({ kind: kind, target: target, until: Date.now() + SCAN_MODE_MS }));
+    if (kind === "move") setMovingDayDestination(target);
     renderScanState();
   }
 
@@ -1343,12 +1355,14 @@
     renderScanState();
   }
 
-  var scanUndo = null;       // { id, from, to } for the last scan move shown in the box view
+  var scanUndo = null;       // { id, from, to } or { id, kind: "unpack" } for the last scan shown
   var scanResultTarget = ""; // place the box view's progress line counts
+  var scanResultKind = "move";
 
-  function showScanResult(text, target, undo) {
+  function showScanResult(text, target, undo, kind) {
     scanUndo = undo;
     scanResultTarget = target;
+    scanResultKind = kind || "move";
     $("bvScanResult").hidden = false;
     $("bvScanText").textContent = text;
     $("bvScanUndo").hidden = !undo;
@@ -1356,7 +1370,13 @@
   }
 
   function renderScanProgress() {
-    if ($("bvScanResult").hidden || !scanResultTarget) return;
+    if ($("bvScanResult").hidden) return;
+    if (scanResultKind === "unpack") {
+      var done = countWhere(function (b) { return !!b.unpacked; });
+      $("bvScanProgress").textContent = done + " of " + boxes.length + " boxes unpacked";
+      return;
+    }
+    if (!scanResultTarget) return;
     var there = countWhere(function (b) { return b.location === scanResultTarget; });
     $("bvScanProgress").textContent = there + " of " + boxes.length + " boxes at " + scanResultTarget;
   }
@@ -1383,10 +1403,41 @@
       });
   }
 
+  function scanUnpack(id) {
+    var box = findBox(id);
+    if (!box) return;
+    if (box.unpacked) {
+      showScanResult("Already unpacked", "", null, "unpack");
+      return;
+    }
+    showScanResult("Marking unpacked\u2026", "", null, "unpack");
+    sendUnpack([id], true)
+      .then(function (res) {
+        if (viewedBoxId === id) {
+          showScanResult("\u2713 Marked unpacked" + (res.saved ? SAVED_NOTE : ""), "", { id: id, kind: "unpack" }, "unpack");
+        }
+      })
+      .catch(function (err) {
+        if (viewedBoxId === id) $("bvScanResult").hidden = true;
+        reportError(err);
+      });
+  }
+
   function undoScanMove() {
     var undo = scanUndo;
     if (!undo) return;
     $("bvScanUndo").disabled = true;
+    if (undo.kind === "unpack") {
+      sendUnpack([undo.id], false)
+        .then(function (res) {
+          if (viewedBoxId === undo.id) {
+            showScanResult("Undone: still packed" + (res.saved ? SAVED_NOTE : ""), "", null, "unpack");
+          }
+        })
+        .catch(reportError)
+        .then(function () { $("bvScanUndo").disabled = false; });
+      return;
+    }
     sendMove([undo.id], undo.from)
       .then(function (res) {
         if (viewedBoxId === undo.id) {
@@ -1744,8 +1795,9 @@
     var mode = getScanMode();
     showBoxView(id);
     if (mode) {
-      clearHash(); // so reloading the page can't move the box again, e.g. after Undo
-      scanMove(id, mode.target);
+      clearHash(); // so reloading the page can't repeat the scan, e.g. after Undo
+      if (mode.kind === "unpack") scanUnpack(id);
+      else scanMove(id, mode.target);
     }
   }
 
@@ -2014,15 +2066,23 @@
     var box = findBox(viewedBoxId);
     if (box) printLabels([box]);
   });
+  $("bvScanTarget").addEventListener("focus", function () {
+    document.querySelector('input[name="scanKind"][value="move"]').checked = true;
+  });
   $("bvScanStart").addEventListener("click", function () {
-    var target = cleanString($("bvScanTarget").value, MAX_LOCATION);
-    if (!target) {
+    var picked = document.querySelector('input[name="scanKind"]:checked');
+    var kind = picked && picked.value === "unpack" ? "unpack" : "move";
+    var target = kind === "move" ? cleanString($("bvScanTarget").value, MAX_LOCATION) : "";
+    if (kind === "move" && !target) {
       alert("Enter where scanned boxes should go, e.g. Truck.");
       return;
     }
     $("bvScanTarget").value = "";
-    startScanMode(target);
-    if (viewedBoxId) scanMove(viewedBoxId, target);
+    startScanMode(kind, target);
+    if (viewedBoxId) {
+      if (kind === "unpack") scanUnpack(viewedBoxId);
+      else scanMove(viewedBoxId, target);
+    }
   });
   $("bvScanStop").addEventListener("click", stopScanMode);
   $("bvScanUndo").addEventListener("click", undoScanMove);

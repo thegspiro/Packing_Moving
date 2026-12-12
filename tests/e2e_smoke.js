@@ -609,6 +609,40 @@ function check(cond, msg) {
   await page.click('#refreshBtn');
   await page.waitForFunction(() => !document.getElementById('boxTable').textContent.includes('#70'));
 
+  // Scan mode can mark scanned boxes unpacked instead of moving them. Box 50 is row 4.
+  await page.click('#boxTable tr:nth-child(4) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  await page.check('input[name="scanKind"][value="unpack"]');
+  await page.click('#bvScanStart');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('✓ Marked unpacked'));
+  check(/^\d+ of 6 boxes unpacked$/.test(await page.textContent('#bvScanProgress')),
+        'starting the unpack setting marks the open box unpacked and counts unpacked boxes');
+  await page.click('#bvClose');
+  check((await page.textContent('#scanBannerText')).includes('marks that box unpacked'),
+        'the banner says scanned boxes are marked unpacked');
+  await scanTo(box50.id);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent === 'Already unpacked');
+  check(true, 'scanning a box that is already unpacked changes nothing');
+  await page.click('#bvClose');
+  await scanTo(ids[3]);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('✓ Marked unpacked'));
+  await page.click('#bvScanUndo');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Undone: still packed'));
+  check((await boxById(ids[3])).unpacked === '', 'Undo marks the scanned box still packed again');
+  await page.click('#bvClose');
+
+  // A scan setting saved before unpacking existed (no kind) still moves boxes.
+  await page.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Garage', until: Date.now() + 60000 })));
+  await scanTo(ids[2]);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('Moved to Garage'));
+  check(!!(await boxById(ids[2])).unpacked, 'an older saved scan setting still moves boxes (and leaves them unpacked)');
+  await page.click('#bvClose');
+  await apiCall('POST', '/api/boxes/move', { ids: [ids[2]], location: 'New apartment' });
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('scanBanner').hidden);
+  await page.click('#scanBannerStop');
+
   // ---------- Moving day without the server ----------
   // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
   // would over HTTPS. Boxes now: 1, 2, 1024 at New apartment; 3 at Garage; 50, 60 at Truck.
