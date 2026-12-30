@@ -134,6 +134,11 @@ MIGRATIONS = [
     ALTER TABLE boxes ADD COLUMN label_url     TEXT;
     ALTER TABLE boxes ADD COLUMN label_printed TEXT NOT NULL DEFAULT '';
     """,
+    # 4: unpacking. unpacked is '' while a box is still packed, otherwise the time it was marked
+    # unpacked. It is not an edit: rev, content_rev, location and label status stay as they are.
+    """
+    ALTER TABLE boxes ADD COLUMN unpacked TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 # Box fields printed on a label: a change to any of them means the label needs reprinting.
@@ -269,10 +274,22 @@ def sanitize_import(data, keep_photo_refs=False):
             "openFirst": raw.get("openFirst") is True,
         }
         box["contentRev"], box["labelRev"] = LABEL_STATUS_REVS.get(raw.get("labelStatus"), (1, 1))
+        box["unpacked"] = clean_unpacked(raw.get("unpacked"))
         if keep_photo_refs:
             box["photoRefs"] = raw.get("photos")
         boxes.append(box)
     return boxes, skipped
+
+
+def clean_unpacked(value):
+    """Return value if it is a sensible ISO 8601 time, otherwise '' (still packed)."""
+    if isinstance(value, str) and len(value) <= MAX_TIMESTAMP and not CONTROL_CHARS.search(value):
+        try:
+            datetime.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    return ""
 
 
 def clean_timestamp(value):
@@ -413,6 +430,7 @@ class Store:
             "photos": photos or [],
             "labelStatus": self._label_status(row),
             "labelPrinted": row["label_printed"],
+            "unpacked": row["unpacked"],
         }
 
     @staticmethod
@@ -437,10 +455,11 @@ class Store:
     def _insert_boxes(conn, boxes, stamp):
         conn.executemany(
             "INSERT INTO boxes (id, number, location, room, contents, notes, fragile, "
-            "open_first, rev, updated, content_rev, label_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+            "open_first, rev, updated, content_rev, label_rev, unpacked) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
             [(b["id"], b["number"], b["location"], b["room"], json.dumps(b["contents"]),
               b["notes"], int(b["fragile"]), int(b["openFirst"]), stamp,
-              b.get("contentRev", 1), b.get("labelRev", 1)) for b in boxes])
+              b.get("contentRev", 1), b.get("labelRev", 1), b.get("unpacked", "")) for b in boxes])
 
     def get_or_create_secret(self):
         with self._write_lock:
@@ -543,6 +562,30 @@ class Store:
                             (location, location, stamp, box_id))
                         moved += cur.rowcount
                 return moved
+            finally:
+                conn.close()
+
+    def mark_unpacked(self, box_ids, unpacked):
+        """Mark boxes unpacked (keeping the first time) or still packed. Returns how many exist.
+
+        Not an edit: rev, content_rev, location and label status are left alone.
+        """
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                stamp = now_iso()
+                matched = 0
+                with conn:
+                    for box_id in box_ids:
+                        if unpacked:
+                            cur = conn.execute(
+                                "UPDATE boxes SET unpacked = CASE WHEN unpacked = '' THEN ? "
+                                "ELSE unpacked END, updated = ? WHERE id = ?", (stamp, stamp, box_id))
+                        else:
+                            cur = conn.execute("UPDATE boxes SET unpacked = '', updated = ? WHERE id = ?",
+                                               (stamp, box_id))
+                        matched += cur.rowcount
+                return matched
             finally:
                 conn.close()
 
@@ -1119,6 +1162,21 @@ class TrackerHandler(BaseHTTPRequestHandler):
             recorded = self.store.mark_labels_printed(ids)
             LOG.info("Recorded %d printed label(s) from %s", recorded, client)
             self._json(HTTPStatus.OK, {"recorded": recorded})
+            return True
+
+        if method == "POST" and path == "/api/boxes/unpack":
+            data = self._read_json()
+            ids = data.get("ids") if isinstance(data, dict) else None
+            if (not isinstance(ids, list) or not ids or len(ids) > MAX_BULK_IDS
+                    or not all(isinstance(i, str) and BOX_ID_RE.match(i) for i in ids)):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "Select at least one box to mark.")
+            unpacked = data.get("unpacked")
+            if not isinstance(unpacked, bool):
+                raise ApiError(HTTPStatus.BAD_REQUEST, "Say whether the boxes are unpacked (true or false).")
+            changed = self.store.mark_unpacked(ids, unpacked)
+            LOG.info("Marked %d box(es) %s from %s", changed,
+                     "unpacked" if unpacked else "still packed", client)
+            self._json(HTTPStatus.OK, {"changed": changed})
             return True
 
         if method == "GET" and path == "/api/export":

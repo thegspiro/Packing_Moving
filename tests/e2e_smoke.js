@@ -218,6 +218,17 @@ function check(cond, msg) {
     return { right: r.right, vw: document.documentElement.clientWidth };
   });
   check(phoneLink.right <= phoneLink.vw, 'Copy link button fits a phone screen');
+  // Scan mode's place field keeps a usable width, down to small phones.
+  for (const width of [390, 320]) {
+    await phone.setViewportSize({ width, height: 700 });
+    const field = await phone.evaluate(() => {
+      const r = document.getElementById('bvScanTarget').getBoundingClientRect();
+      return { width: Math.round(r.width), right: Math.round(r.right), vw: document.documentElement.clientWidth };
+    });
+    check(field.width >= 160 && field.right <= field.vw,
+          'scan mode place field is usable on a ' + width + 'px phone (' + JSON.stringify(field) + ')');
+  }
+  await phone.setViewportSize({ width: 390, height: 844 });
   await phone.screenshot({ path: path.join(OUT_DIR, 'phone-box-view.png') });
 
   // The box list must fit a phone screen: no sideways scrolling, every button and field reachable.
@@ -249,8 +260,9 @@ function check(cond, msg) {
   await phone.click('#cancelEditBtn');
   check(await phone.isHidden('#boxForm'), 'phone: after Cancel edit the form folds away again');
   const sectionOrder = await phone.$$eval('#boxDialog .bv-section h4', hs => hs.map(h => h.textContent.replace(/ \(\d+\)$/, '')));
-  check(sectionOrder.slice(0, 2).join('|') === 'Move to|Scan mode' && sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
-        'box view: Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
+  check(sectionOrder.slice(0, 3).join('|') === 'Move to|Unpacking|Scan mode' &&
+        sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
+        'box view: Unpacking and Scan mode under Move to, NFC link last (' + sectionOrder.join(', ') + ')');
 
   // Unknown box link.
   await page.evaluate(() => { window.location.hash = 'box=no-such-box'; });
@@ -524,6 +536,8 @@ function check(cond, msg) {
   await page.click('#saveBtn');
   await page.waitForSelector(row60);
   check((await page.textContent(row60)).includes('NOT PRINTED'), 'a new box shows NOT PRINTED');
+  const printTagDisplay = await page.$eval(row60 + ' span.tag >> text=NOT PRINTED', el => getComputedStyle(el).display);
+  check(printTagDisplay === 'inline-block', 'the NOT PRINTED tag is a small tag like the others (display: ' + printTagDisplay + ')');
   await page.click(row60 + ' button:has-text("Print")');
   await page.check('input[name="labelSize"][value="2x1"]');
   await page.click('#sizeDialog button[value="print"]');
@@ -552,6 +566,291 @@ function check(cond, msg) {
   check((await page.textContent(row60)).includes('REPRINT LABEL'), 'answering Cancel leaves the label flagged');
   await page.selectOption('#showFilter', '');
 
+  // ---------- Unpacking ----------
+  // Boxes now: 1, 2, 3, 50, 60, 1024 (rows in that order), all still packed.
+  const apiCall = (method, url, body) => page.evaluate(async ([method, url, body]) => {
+    const res = await fetch(url, { method, body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'packing-tracker' } });
+    return res.json();
+  }, [method, url, body]);
+  const rowText = n => page.textContent('#boxTable tr:nth-child(' + n + ')');
+  check(await page.evaluate(() => document.getElementById('mdUnpacking').hidden &&
+                                  !document.getElementById('mdSummary').textContent.includes('unpacked')),
+        'the Unpacking part of the Moving day panel stays hidden until a box is unpacked');
+  await page.click('#boxTable tr:nth-child(3) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  const labelBefore = (await boxById(ids[3])).labelStatus;
+  await page.click('#bvUnpackBtn');
+  await page.waitForFunction(() => {
+    const info = document.getElementById('bvUnpackedInfo');
+    return info && !info.hidden && info.textContent.trim().startsWith('✓ Unpacked');
+  });
+  check((await rowText(3)).includes('UNPACKED'), 'Mark unpacked tags the box in the list');
+  const unpacked3 = await boxById(ids[3]);
+  check(unpacked3.unpacked !== '' && unpacked3.labelStatus === labelBefore,
+        'the server records it, and the label status is unchanged');
+  await page.click('#bvRepackBtn');
+  await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
+  check((await boxById(ids[3])).unpacked === '', 'Not unpacked puts the box back to still packed');
+  // The tracker can't be reached for one request, so that change is saved on the device. A change
+  // sent once the tracker is back must not be undone by the saved one.
+  const lostOnce = url => page.route(url, route => route.abort(), { times: 1 });
+  await lostOnce('**/api/boxes/unpack');
+  await page.click('#bvUnpackBtn');
+  await page.waitForFunction(() => document.getElementById('bvUnpackStatus').textContent.includes('saved on this device'));
+  await page.click('#bvRepackBtn');
+  await page.waitForFunction(() => !document.getElementById('bvRepackBtn').disabled);
+  check(await page.isVisible('#bvUnpackBtn') && (await boxById(ids[3])).unpacked === '' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.pendingUnpacks') === null),
+        'a tap made once the tracker is back is not undone by an unpack mark saved before it');
+  await lostOnce('**/api/boxes/move');
+  await page.fill('#bvMoveOther', 'Truck');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
+  await page.fill('#bvMoveOther', 'Garage');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent === '✓ Moved to Garage');
+  check((await page.textContent('#bvLocation')) === 'Now at: Garage' && (await boxById(ids[3])).location === 'Garage' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+        'a move made once the tracker is back is not undone by a move saved before it');
+  await page.click('#bvClose');
+
+  await page.click('#bulkUnpackBtn');
+  await page.waitForTimeout(100);
+  check(alerts.some(a => a.includes('Select at least one box to mark unpacked.')), 'Mark selected unpacked needs ticked boxes');
+  await page.check('#boxTable tr:nth-child(1) .row-select');
+  await page.check('#boxTable tr:nth-child(2) .row-select');
+  await page.click('#bulkUnpackBtn');
+  await page.waitForFunction(() => [1, 2].every(n =>
+    document.querySelector('#boxTable tr:nth-child(' + n + ')').textContent.includes('UNPACKED')));
+  check((await page.$$('#boxTable .row-select:checked')).length === 0,
+        'Mark selected unpacked marks the ticked boxes and clears the ticks');
+  await page.selectOption('#showFilter', { label: 'Unpacked (2)' });
+  check((await page.$$('#boxTable tr')).length === 2, 'Show: Unpacked lists the unpacked boxes');
+  await page.selectOption('#showFilter', { label: 'Still packed (4)' });
+  check((await page.$$('#boxTable tr')).length === 4, 'Show: Still packed lists the rest');
+  await page.selectOption('#showFilter', '');
+
+  // A box deleted on another device: marking it says it is gone.
+  const box70 = (await apiCall('POST', '/api/boxes', { number: 70, location: 'Old apartment' })).box;
+  await page.click('#refreshBtn');
+  await page.waitForSelector('#boxTable tr:has-text("#70")');
+  await apiCall('DELETE', '/api/boxes/' + box70.id);
+  const goneBefore = alerts.filter(a => a.includes("isn't in the tracker anymore")).length;
+  await page.click('#boxTable tr:has-text("#70") button:has-text("View")');
+  await page.click('#bvUnpackBtn');
+  await page.waitForTimeout(300);
+  check(alerts.filter(a => a.includes("isn't in the tracker anymore")).length === goneBefore + 1,
+        'marking a box deleted elsewhere says it is gone');
+  await page.click('#bvClose');
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('boxTable').textContent.includes('#70'));
+
+  // Scan mode can mark scanned boxes unpacked instead of moving them. Box 50 is row 4.
+  await page.click('#boxTable tr:nth-child(4) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  await page.check('input[name="scanKind"][value="unpack"]');
+  await page.click('#bvScanStart');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('✓ Marked unpacked'));
+  check(/^\d+ of 6 boxes unpacked$/.test(await page.textContent('#bvScanProgress')),
+        'starting the unpack setting marks the open box unpacked and counts unpacked boxes');
+  await page.click('#bvClose');
+  check((await page.textContent('#scanBannerText')).includes('marks that box unpacked'),
+        'the banner says scanned boxes are marked unpacked');
+  await scanTo(box50.id);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent === 'Already unpacked');
+  check(true, 'scanning a box that is already unpacked changes nothing');
+  await page.click('#bvClose');
+  await scanTo(ids[3]);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('✓ Marked unpacked'));
+  await page.click('#bvScanUndo');
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Undone: still packed'));
+  check((await boxById(ids[3])).unpacked === '', 'Undo marks the scanned box still packed again');
+  await page.click('#bvClose');
+
+  // A scan setting saved before unpacking existed (no kind) still moves boxes.
+  await page.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ target: 'Garage', until: Date.now() + 60000 })));
+  await scanTo(ids[2]);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('Moved to Garage'));
+  check(!!(await boxById(ids[2])).unpacked, 'an older saved scan setting still moves boxes (and leaves them unpacked)');
+  await page.click('#bvClose');
+  await apiCall('POST', '/api/boxes/move', { ids: [ids[2]], location: 'New apartment' });
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('scanBanner').hidden);
+  await page.click('#scanBannerStop');
+
+  // Another device changes a box after this page loaded the list. Scan mode checks the tracker's
+  // copy first: it doesn't claim a mark it didn't make (with an Undo that would clear it), and it
+  // doesn't say a moved box is still where it was. Box 60 is row 5, at Truck and still packed.
+  await page.click('#boxTable tr:nth-child(5) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  await apiCall('POST', '/api/boxes/unpack', { ids: [id60], unpacked: true });
+  await page.check('input[name="scanKind"][value="unpack"]');
+  await page.click('#bvScanStart');
+  await page.waitForFunction(() =>
+    /^(Already unpacked|✓ Marked unpacked)/.test(document.getElementById('bvScanText').textContent));
+  check((await page.textContent('#bvScanText')) === 'Already unpacked' && await page.isHidden('#bvScanUndo'),
+        'the unpack setting sees a box unpacked on another device meanwhile, and offers no Undo');
+  await page.click('#bvScanStop');
+  await page.click('#bvClose');
+  await apiCall('POST', '/api/boxes/unpack', { ids: [id60], unpacked: false });
+  await page.click('#refreshBtn');
+  await page.evaluate(() => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify({ kind: 'move', target: 'Truck', until: Date.now() + 60000 })));
+  await apiCall('POST', '/api/boxes/move', { ids: [id60], location: 'Garage' });
+  await scanTo(id60);
+  await page.waitForFunction(() => /^(Already at|✓ Moved to)/.test(document.getElementById('bvScanText').textContent));
+  const staleMove = await page.textContent('#bvScanText');
+  check(staleMove.startsWith('✓ Moved to Truck (was at Garage)'),
+        'the move setting sees a box moved on another device meanwhile (' + staleMove + ')');
+  await page.click('#bvClose');
+  await page.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+  await apiCall('POST', '/api/boxes/move', { ids: [id60], location: 'Truck' });
+  await page.click('#refreshBtn');
+
+  // A change made by hand in the box view while the scan is still checking the tracker wins: the
+  // scan doesn't send its older change after it. The scan's check is held until then.
+  const holdScanCheck = async () => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/boxes', async route => { await held; await route.continue(); }, { times: 1 });
+    return release;
+  };
+  const scanWith = setting => page.evaluate(s => localStorage.setItem('packingTracker.scanMode',
+    JSON.stringify(Object.assign({ until: Date.now() + 60000 }, s))), setting);
+  await scanWith({ kind: 'move', target: 'Garage' });
+  let releaseCheck = await holdScanCheck();
+  await scanTo(id60);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Moving to Garage'));
+  await page.fill('#bvMoveOther', 'Old apartment');
+  await page.click('#bvMoveOtherBtn');
+  await page.waitForFunction(() => document.getElementById('bvMoved').textContent === '✓ Moved to Old apartment');
+  releaseCheck();
+  await page.waitForTimeout(500);
+  check((await boxById(id60)).location === 'Old apartment',
+        'a move made by hand while a scan is still checking the tracker is kept');
+  await page.click('#bvClose');
+  await scanWith({ kind: 'unpack' });
+  releaseCheck = await holdScanCheck();
+  await scanTo(id60);
+  await page.waitForFunction(() => document.getElementById('bvScanText').textContent.startsWith('Marking unpacked'));
+  await page.click('#bvUnpackBtn');
+  await page.waitForSelector('#bvRepackBtn', { state: 'visible' });
+  await page.waitForFunction(() => !document.getElementById('bvRepackBtn').disabled);
+  await page.click('#bvRepackBtn');
+  await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
+  await page.waitForFunction(() => !document.getElementById('bvUnpackBtn').disabled);
+  releaseCheck();
+  await page.waitForTimeout(500);
+  check((await boxById(id60)).unpacked === '',
+        'Not unpacked tapped by hand while a scan is still checking the tracker is kept');
+  await page.click('#bvClose');
+  await page.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
+  await apiCall('POST', '/api/boxes/unpack', { ids: [id60], unpacked: false });
+  await apiCall('POST', '/api/boxes/move', { ids: [id60], location: 'Truck' });
+  await page.click('#refreshBtn');
+
+  // Room-by-room progress in the Moving day panel (boxes 1, 2 and 50 are unpacked by now).
+  await apiCall('POST', '/api/boxes/unpack', { ids: [ids[1024]], unpacked: true });
+  await page.click('#refreshBtn');
+  await page.evaluate(() => { document.getElementById('movingDay').open = true; });
+  await page.waitForFunction(() => !document.getElementById('mdUnpacking').hidden &&
+    document.getElementById('mdUnpackTitle').textContent.includes('4 of 6'));
+  const unpackTitle = await page.textContent('#mdUnpackTitle');
+  const mdSummary = await page.textContent('#mdSummary');
+  check(unpackTitle === 'Unpacking \u2014 4 of 6 boxes unpacked' && mdSummary.includes('4 of 6 unpacked'),
+        'the panel counts unpacked boxes (' + unpackTitle + ' | ' + mdSummary + ')');
+  const roomRows = await page.$$eval('#mdRooms .md-room', rows => rows.map(r => ({
+    name: r.querySelector('.md-room-name').textContent,
+    count: r.querySelector('.md-room-count').textContent,
+    packed: [...r.querySelectorAll('.md-room-packed button')].map(b => b.textContent) })));
+  check(JSON.stringify(roomRows) === JSON.stringify([
+    { name: 'Kitchen', count: '0 of 1', packed: ['#3 \u00b7 Garage'] },
+    { name: 'Master bedroom walk-in closet', count: '1 of 1 \u2713', packed: [] },
+    { name: 'No room set', count: '3 of 4', packed: ['#60 \u00b7 Truck'] }]),
+        'progress for each destination room, with the boxes still packed (' + JSON.stringify(roomRows) + ')');
+  const barOffsets = await page.$$eval('#mdRooms .md-room-head', heads => heads.map(h => {
+    const mid = node => { const r = node.getBoundingClientRect(); return r.top + r.height / 2; };
+    return Math.round(Math.abs(mid(h.querySelector('progress')) - mid(h.querySelector('.md-room-count'))));
+  }));
+  check(barOffsets.every(d => d <= 2), 'room progress bars line up with their row (' + barOffsets.join(', ') + 'px off)');
+  await page.click('#mdRooms button:has-text("#3")');
+  await page.waitForSelector('#boxDialog[open]');
+  check((await page.textContent('#bvTitle')) === 'Box 3', 'tapping a still-packed box opens it');
+  await page.click('#bvClose');
+
+  // Room and place names that JavaScript objects also use as names still work, and the printed
+  // checklist keeps a box's markers inside its column.
+  const oddBox = (await apiCall('POST', '/api/boxes', { number: 90, room: 'constructor', location: '__proto__',
+                                                         openFirst: true, fragile: true })).box;
+  await apiCall('POST', '/api/boxes/unpack', { ids: [oddBox.id], unpacked: true });
+  const errorsBefore = pageErrors.length;
+  const oddAlerts = alerts.length;
+  await page.click('#refreshBtn');
+  await page.waitForTimeout(300);
+  const oddRooms = await page.$$eval('#mdRooms .md-room-name', names => names.map(n => n.textContent));
+  const oddPlaces = await page.$$eval('#locationFilter option', options => options.map(o => o.value));
+  check(oddRooms.includes('constructor') && (await page.textContent('#mdMissing')).includes('__proto__ (1)') &&
+        oddPlaces.includes('__proto__') && alerts.length === oddAlerts,
+        'rooms and places named like JavaScript object properties still show (' + oddRooms.join(', ') + ' | ' +
+        alerts.slice(oddAlerts).join('; ') + ')');
+  await page.evaluate(() => { window.print = () => {}; });
+  await page.click('#mdPrintChecklist');
+  await page.emulateMedia({ media: 'print' });
+  const spill = await page.$$eval('#printArea td.cl-box', cells =>
+    cells.filter(c => c.scrollWidth > c.clientWidth).map(c => c.textContent));
+  const groupsPrinted = await page.$$eval('#printArea .checklist h2', hs => hs.map(h => h.textContent));
+  await page.emulateMedia({ media: 'screen' });
+  await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+  check(groupsPrinted.includes('constructor (1)') && pageErrors.length === errorsBefore,
+        'the checklist prints a room named like a JavaScript object property (' + groupsPrinted.join(', ') + ')');
+  check(spill.length === 0, 'checklist box markers stay inside their column (' + spill.join(' | ') + ')');
+  await apiCall('DELETE', '/api/boxes/' + oddBox.id);
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('boxTable').textContent.includes('#90'));
+
+  // A saved unpack mark with a damaged time (e.g. hand-edited) still loads.
+  const alertsBefore = alerts.length;
+  await page.evaluate(id => localStorage.setItem('packingTracker.pendingUnpacks',
+    JSON.stringify({ [id]: { unpacked: true, from: false, at: 'soon' } })), ids[3]);
+  await page.click('#refreshBtn');
+  await page.waitForTimeout(300);
+  check(alerts.length === alertsBefore && (await rowText(3)).includes('UNPACKED'),
+        'a saved unpack mark with a damaged time still loads (' + alerts.slice(alertsBefore).join('; ') + ')');
+  await page.evaluate(() => localStorage.removeItem('packingTracker.pendingUnpacks'));
+  await apiCall('POST', '/api/boxes/unpack', { ids: [ids[3]], unpacked: false });
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.querySelector('#boxTable tr:nth-child(3)').textContent.includes('UNPACKED'));
+
+  // Saved changes are sent one at a time. A box corrected straight away while they are being sent
+  // keeps the correction: its older saved change is not sent after it. Box 60 is row 5.
+  await page.evaluate(([a, b]) => {
+    localStorage.setItem('packingTracker.pendingMoves',
+      JSON.stringify({ [a]: { location: 'Garage', from: 'Truck', at: 1 } }));
+    localStorage.setItem('packingTracker.pendingUnpacks',
+      JSON.stringify({ [b]: { unpacked: true, from: false, at: 2 } }));
+  }, [ids[3], id60]);
+  let releaseMove;
+  const moveHeld = new Promise(resolve => { releaseMove = resolve; });
+  await page.route('**/api/boxes/move', async route => { await moveHeld; await route.continue(); }, { times: 1 });
+  await page.click('#refreshBtn');
+  await page.waitForFunction(() => !document.getElementById('offlineRetry').hidden);
+  await page.click('#offlineRetry'); // sending starts; the saved move waits on the tracker
+  await page.click('#boxTable tr:nth-child(5) button:has-text("View")');
+  await page.waitForSelector('#boxDialog[open]');
+  await page.click('#bvRepackBtn');
+  await page.waitForSelector('#bvUnpackBtn', { state: 'visible' });
+  releaseMove();
+  await page.waitForFunction(() => localStorage.getItem('packingTracker.pendingMoves') === null);
+  await page.waitForTimeout(300);
+  check((await boxById(id60)).unpacked === '' &&
+        await page.evaluate(() => localStorage.getItem('packingTracker.pendingUnpacks') === null),
+        'a box corrected while saved changes are being sent keeps the correction');
+  await page.click('#bvClose');
+  await apiCall('POST', '/api/boxes/unpack', { ids: [id60], unpacked: false });
+  await page.click('#refreshBtn');
+
   // ---------- Moving day without the server ----------
   // A separate browser profile. 127.0.0.1 counts as secure, so the service worker runs here as it
   // would over HTTPS. Boxes now: 1, 2, 1024 at New apartment; 3 at Garage; 50, 60 at Truck.
@@ -578,11 +877,14 @@ function check(cond, msg) {
   const sheet = await off.evaluate(() => ({
     rows: document.querySelectorAll('#printArea .checklist tr').length - document.querySelectorAll('#printArea .checklist table').length,
     groups: [...document.querySelectorAll('#printArea .checklist h2')].map(h => h.textContent),
+    boxCells: [...document.querySelectorAll('#printArea .checklist td.cl-box')].map(td => td.textContent),
     pageSize: document.getElementById('pageSizeStyle').textContent, printed: window.__printed }));
   check(sheet.printed && sheet.rows === 6 && sheet.pageSize.includes('size: auto'),
         'Print checklist lists every box on regular paper (' + sheet.rows + ' rows)');
   check(sheet.groups.includes('Kitchen (1)') && sheet.groups.includes('No room set (4)'),
         'checklist is grouped by room (' + sheet.groups.join(', ') + ')');
+  check(sheet.boxCells.some(t => /^#1\b/.test(t) && t.includes('UNPACKED')),
+        'the checklist marks unpacked boxes (' + sheet.boxCells.join(', ') + ')');
   const labelQuestions = alerts.filter(a => a.includes('print OK?')).length;
   await off.evaluate(() => window.dispatchEvent(new Event('afterprint')));
   await off.waitForTimeout(200);
@@ -596,7 +898,7 @@ function check(cond, msg) {
   await off.click('#bvMoveOtherBtn');
   await off.waitForFunction(() => document.getElementById('bvMoved').textContent.includes('saved on this device'));
   check((await off.textContent('#bvLocation')) === 'Now at: Garage', 'offline: a move shows straight away');
-  check((await off.textContent('#offlineBannerText')).includes("1 move saved on this device hasn't been sent"),
+  check((await off.textContent('#offlineBannerText')).includes("1 change saved on this device hasn't been sent"),
         'offline: the banner counts the saved move');
   check((await boxById(ids[2])).location === 'New apartment', 'offline: the server is unchanged until it can be reached');
   await off.click('#bvMoveButtons button:has-text("New apartment")');
@@ -607,6 +909,22 @@ function check(cond, msg) {
   await off.waitForFunction(() => !document.getElementById('offlineBanner').hidden);
   await off.click('#bvClose');
 
+  // Unpack marks are saved on the device too. Box 3 is row 3, box 60 is row 5.
+  const markOffline = async row => {
+    await off.click('#boxTable tr:nth-child(' + row + ') button:has-text("View")');
+    await off.waitForSelector('#boxDialog[open]');
+    await off.click('#bvUnpackBtn');
+    await off.waitForFunction(() => document.getElementById('bvUnpackStatus').textContent.includes('saved on this device'));
+    await off.click('#bvClose');
+  };
+  await markOffline(3);
+  check((await off.textContent('#boxTable tr:nth-child(3)')).includes('UNPACKED') && (await boxById(ids[3])).unpacked === '',
+        'offline: marking a box unpacked is saved on the device');
+  check((await off.textContent('#offlineBannerText')).includes("2 changes saved on this device haven't been sent"),
+        'offline: the banner counts moves and unpack marks together');
+  await markOffline(5);
+  await apiCall('DELETE', '/api/boxes/' + id60); // deleted on another device meanwhile
+
   // A scanned label opens a new tab: with no connection the saved page and boxes are used.
   await off.evaluate(() => localStorage.setItem('packingTracker.scanMode',
     JSON.stringify({ target: 'Truck', until: Date.now() + 60000 })));
@@ -616,6 +934,8 @@ function check(cond, msg) {
   check((await scanTab.textContent('#bvTitle')) === 'Box 1024', 'offline: a scanned label opens from the saved copy');
   check((await scanTab.textContent('#offlineBannerText')).includes("Can't reach the tracker"),
         'offline: the page says it is showing saved boxes');
+  check((await scanTab.textContent('#offlineBannerText')).includes('Changes you make are saved here'),
+        'offline: the page says changes (moves and unpack marks) are saved on the device');
   await scanTab.waitForFunction(() => document.getElementById('bvScanText').textContent.includes('saved on this device'));
   check((await scanTab.textContent('#bvScanText')).startsWith('✓ Moved to Truck'), 'offline: scan mode saves the move');
   await scanTab.click('#bvClose');
@@ -627,11 +947,15 @@ function check(cond, msg) {
   await off.close();
   await offCtx.setOffline(false);
   await scanTab.evaluate(() => window.dispatchEvent(new Event('online')));
-  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 2 saved moves'));
+  await scanTab.waitForFunction(() => document.getElementById('offlineBannerText').textContent.includes('Sent 3 saved changes'));
   check((await boxById(ids[2])).location === 'Garage' && (await boxById(ids[1024])).location === 'Truck',
         'back online: both saved moves reach the server');
-  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null),
+  check(await scanTab.evaluate(() => localStorage.getItem('packingTracker.pendingMoves') === null &&
+                                   localStorage.getItem('packingTracker.pendingUnpacks') === null),
         'back online: nothing is left waiting to send');
+  check(!!(await boxById(ids[3])).unpacked, 'back online: the saved unpack mark reaches the server');
+  check(alerts.filter(a => a.includes('was deleted before it could be marked unpacked')).length === 1,
+        'back online: an unpack mark for a box deleted meanwhile is reported once and dropped');
   await scanTab.evaluate(() => localStorage.removeItem('packingTracker.scanMode'));
   if (await scanTab.evaluate(() => document.getElementById('boxDialog').open)) await scanTab.click('#bvClose');
   await scanTab.click('#logoutBtn');
