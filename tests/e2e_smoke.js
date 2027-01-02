@@ -70,8 +70,33 @@ function check(cond, msg) {
   await page.fill('#boxContents', ['Pots', 'Pans', '<img src=x onerror=alert(1)>'].join('\n'));
   await page.check('#boxOpenFirst');
   await page.check('#boxFragile');
+
+  // Note buttons add and remove their text and leave typed text alone.
+  const noteBtn = name => page.locator('#noteButtons').getByRole('button', { name, exact: true });
+  const notes = () => page.inputValue('#boxNotes');
+  const pressed = name => noteBtn(name).getAttribute('aria-pressed');
+  await noteBtn('Heavy').click();
+  check(await notes() === 'Heavy' && await pressed('Heavy') === 'true', 'note button fills in Notes');
+  await page.fill('#boxNotes', 'heavy, top shelf only, ');
+  check(await pressed('Heavy') === 'true', 'a typed note lights up its button');
+  await noteBtn('Keep dry').click();
+  check(await notes() === 'heavy, top shelf only, Keep dry', 'note button adds after typed text');
+  await noteBtn('Heavy').click();
+  check(await notes() === 'top shelf only, Keep dry' && await pressed('Heavy') === 'false', 'second tap removes only that note');
+  await page.fill('#boxNotes', 'Heavy on one side');
+  check(await pressed('Heavy') === 'false', 'a longer typed note is not mistaken for a button note');
+  await page.fill('#boxNotes', 'x'.repeat(195));
+  check(await noteBtn('Heavy').isDisabled(), 'a note that would not fit cannot be added');
+  await page.fill('#boxNotes', 'Heavy, Keep dry');
+
   await page.click('#saveBtn');
   await page.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 3);
+  check(await notes() === '' && await pressed('Heavy') === 'false', 'note buttons are cleared for the next box');
+  await page.locator('#boxTable tr:nth-child(3)').getByRole('button', { name: 'Edit' }).click();
+  check(await notes() === 'Heavy, Keep dry' && await pressed('Heavy') === 'true' && await pressed('Keep dry') === 'true' &&
+        await pressed('Liquids') === 'false', 'editing a box shows its saved notes on the buttons');
+  await page.click('#cancelEditBtn');
+  check(await pressed('Heavy') === 'false', 'cancelling an edit clears the note buttons');
   const row3 = await page.textContent('#boxTable tr:nth-child(3)');
   check(row3.includes('Kitchen') && row3.includes('OPEN FIRST') && row3.includes('FRAGILE'), 'room and flags shown in list');
   check(row3.includes('<img src=x onerror=alert(1)>'), 'HTML in contents shown as text, not executed');
