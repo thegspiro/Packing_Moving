@@ -12,13 +12,14 @@ var CACHE = "packing-tracker-v1";
 function cacheKey(url) {
   if (url.pathname === "/" || url.pathname === "/index.html") return "/";
   if (url.pathname === "/qrcode.js") return "/qrcode.js";
+  if (url.pathname === "/jsqr.js") return "/jsqr.js";
   return null;
 }
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
     caches.open(CACHE)
-      .then(function (cache) { return cache.addAll(["/", "/qrcode.js"]); })
+      .then(function (cache) { return cache.addAll(["/", "/qrcode.js", "/jsqr.js"]); })
       .then(function () { return self.skipWaiting(); }));
 });
 

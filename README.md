@@ -18,10 +18,12 @@ every browser and device sees the same boxes. Sign-in uses one shared password.
 | `Dockerfile`, `docker-compose.yml` | Container setup |
 | `.env.example` | Settings template — copy to `.env` (never commit `.env`) |
 | `app/static/qrcode.js` | QR code library ([qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), MIT — see `app/static/THIRD_PARTY_LICENSES.md`) |
+| `app/static/jsqr.js` | Reads QR codes from the camera ([jsQR](https://github.com/cozmo/jsQR), Apache-2.0) |
 | `unraid/packing-tracker.xml`, `unraid/icon.png` | Unraid Docker template and icon |
 | `.github/workflows/docker.yml` | Runs the tests and publishes the image to `ghcr.io/thegspiro/packing_moving` |
 | `tests/test_server.py` | Server tests |
 | `tests/e2e_smoke.js` | Browser test (optional, needs Playwright) |
+| `tests/e2e_scanner.js` | Browser test of **Scan boxes** with a simulated camera (optional, needs Playwright) |
 
 ## Settings
 
@@ -367,8 +369,25 @@ progress bar, and every box that isn't there yet, grouped by where it is now —
 so boxes you're keeping in a storage unit are easy to see and skip. Tap a box
 to open it.
 
-**Scan mode** speeds up loading and unloading. Open any box (scan its label),
-and under **Scan mode** enter a place such as **Truck**, then **Start**. That
+**Scan boxes** (top of the page) is the quickest way to load or unload. Choose
+where the boxes are going, such as **Truck**, or **Mark it unpacked**, then tap
+**Start scanning** and point the phone at one label after another. Each box
+beeps, moves straight away and is listed with the room it goes to and an
+**Undo** button. Nothing else needs tapping between boxes. If a label won't
+scan, or has no code, type the box number instead. **Done** turns off the camera
+and scan mode.
+
+- **The camera needs HTTPS.** Phones only let a web page use the camera when it
+  is opened over `https://` (see [When the tracker can't be
+  reached](#when-the-tracker-cant-be-reached) for one way to set that up). Over
+  plain `http://`, **Scan boxes** turns on scan mode instead: scan with the
+  phone's own camera app, or type box numbers.
+- Labels printed for an older address still work here, because only the box's ID
+  is used.
+- The first time, the browser asks to use the camera: choose **Allow**.
+
+**Scan mode** does the same with the phone's own camera app or NFC tags. Turn it
+on with **Scan boxes**, or open any box (scan its label), and under **Scan mode** enter a place such as **Truck**, then **Start**. That
 box moves there, and from then on every label scanned — or NFC tag tapped —
 *on that phone* moves its box there straight away. The box opens with
 **✓ Moved to Truck**, a running count, and an **Undo** button. A yellow banner
@@ -396,7 +415,8 @@ Once a box is emptied, mark it unpacked:
 - **A stack of emptied boxes:** in any box's view, under **Scan mode**, choose
   **Mark scanned boxes unpacked** and **Start**. Every label you scan (or NFC
   tag you tap) on that phone is marked unpacked straight away, with **Undo**;
-  a box that already is says "Already unpacked". The same yellow banner,
+  a box that already is says "Already unpacked". **Scan boxes** at the top of the
+  page can do this too. The same yellow banner,
   **Stop scan mode** and 12-hour switch-off apply.
 
 Unpacked boxes stay in the list with a green **UNPACKED** tag, so searching
@@ -435,7 +455,8 @@ network yet. The tracker keeps working as far as it can:
   usual, with a banner saying when the list was saved, and moves (scan mode
   included) are saved as above. Over plain `http://` a scanned label can't open
   until the tracker is back, but moves made in a tab that's already open are
-  still saved. One way to get HTTPS on a home network is Tailscale's
+  still saved. If the tracker doesn't answer, each scan is saved on the phone
+  after a few seconds instead of waiting. One way to get HTTPS on a home network is Tailscale's
   [serve](https://tailscale.com/kb/1312/serve) feature. Set **Public URL** to
   the `https://` address before printing labels or writing NFC tags.
 
@@ -502,4 +523,10 @@ The browser test needs Node.js and Playwright, and a running server with an empt
 
 ```bash
 BASE_URL=http://127.0.0.1:5639 TRACKER_PASSWORD=your-password node tests/e2e_smoke.js
+```
+
+The **Scan boxes** test also needs an empty database, so start the server with a fresh data folder first:
+
+```bash
+BASE_URL=http://127.0.0.1:5639 TRACKER_PASSWORD=your-password node tests/e2e_scanner.js
 ```
