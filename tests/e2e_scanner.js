@@ -79,7 +79,9 @@ function writeCameraVideo(file, scenes) {
     check((await api('GET', '/api/boxes')).boxes.length === 0, 'starts with an empty database');
     await api('POST', '/api/import', { boxes: [1, 2, 3, 4].map(n => ({ id: 'scan-' + n, number: n,
       location: 'Old apartment', room: n === 1 ? 'Kitchen' : '', contents: ['Things'], fragile: n === 1 })) });
+    await page.click('#menuBtn'); // on a phone, Refresh is in the menu
     await page.click('#refreshBtn');
+    check(await page.isHidden('#refreshBtn'), 'choosing something from the menu closes it');
     await page.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 4);
 
     // Three taps from the front page to scanning.

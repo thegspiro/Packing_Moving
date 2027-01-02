@@ -223,6 +223,17 @@ docker run --rm --user 99:100 -v /mnt/user/appdata/packing-tracker:/data ghcr.io
 For a compose install, use `packing-tracker:latest` as the image name. Then
 start the older version.
 
+## Using it on a phone
+
+On a phone-sized screen the page is rearranged so the boxes come first:
+
+- **Scan boxes** stays at the top of the screen. **Refresh**, **Export
+  backup**, **Import backup** and **Sign out** are behind **Menu**.
+- **Filters**, next to the search box, opens the room, location and **Show**
+  filters. It shows a number while any are in use, such as **Filters (1)**.
+- Tick boxes in the list to get a bar at the bottom of the screen for moving
+  them, printing their labels or marking them unpacked. **Clear** unticks them.
+
 ## Printing labels
 
 Each Print button asks for the label size and number of copies (1–4). In the

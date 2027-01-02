@@ -170,31 +170,86 @@
 
   /* Phones: show each box as a stacked card instead of a table row that runs off the screen. */
   .form-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  #formToggle, #formOpenBtn { display: none; }
+  #formToggle, #formOpenBtn, #menuBtn, #filtersBtn, #bulkCount, #bulkClearBtn { display: none; }
+  /* On wider screens these wrappers have no box of their own, so their contents sit in the row around them. */
+  .header-menu, .bulk-actions { display: contents; }
+  .row-tick { display: inline; margin: 0; font-size: inherit; font-weight: inherit; }
   @media (max-width: 640px) {
     /* Phones: the Add box form folds away behind one button so the box list is near the top. */
     #formToggle { display: inline-block; }
     .form-card.collapsed .form-head, .form-card.collapsed #boxForm { display: none; }
     .form-card.collapsed #formOpenBtn { display: block; width: 100%; padding: 12px; font-size: 1rem; }
-    main { padding: 12px; }
+    main { padding: 12px; gap: 12px; }
+    .card { padding: 12px; }
+    .form-card.collapsed { padding: 0; border: 0; background: none; }
+    button, button.small { min-height: 44px; }
+    button.small { padding: 8px 12px; font-size: .9rem; }
+    .photo-remove { min-height: 0; width: 36px; height: 36px; line-height: 36px; }
+    input[type="text"], input[type="number"], input[type="search"], input[type="password"], select { min-height: 44px; }
+    input[type="checkbox"], input[type="radio"] { flex: 0 0 auto; width: 22px; height: 22px; }
+    .checkbox input, dialog#boxDialog .scan-kind input[type="radio"], dialog#scanDialog .sc-choice input { width: 22px; margin: 0; }
+    .checks .checkbox, .bulk .checkbox { min-height: 44px; }
+    #loginView { max-width: min(360px, calc(100% - 24px)); margin-top: 40px; }
+
+    /* Header: one row that stays at the top, with everything but Scan boxes behind Menu. */
+    header { position: sticky; top: 0; z-index: 2; padding: 8px 12px; gap: 8px; }
+    header h1 { flex: 1 1 0; min-width: 0; font-size: 1.1rem; }
+    .header-actions { display: contents; }
+    #statusMsg { order: 1; flex: 1 0 100%; }
+    #statusMsg:empty { position: absolute; }
+    #menuBtn { display: inline-block; }
+    .header-menu { display: none; order: 2; flex: 1 0 100%; grid-template-columns: 1fr 1fr; gap: 8px; }
+    header.menu-open .header-menu { display: grid; }
+
+    /* Search and a Filters button on one row; the three filters open below. */
+    .toolbar { grid-template-columns: minmax(0, 1fr) auto; margin-bottom: 4px; }
+    #filtersBtn { display: block; }
+    #filtersBtn.active { border-color: var(--accent); background: #dbeafe; font-weight: 700; }
+    .toolbar select { display: none; grid-column: 1 / -1; }
+    .toolbar.filters-open select { display: block; }
+
+    /* Actions for ticked boxes: a bar at the bottom of the screen, only while boxes are ticked. */
+    .bulk { margin-bottom: 0; }
+    .bulk-actions { display: none; }
+    .bulk.has-selection .bulk-actions {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; padding: 8px 12px;
+      background: var(--card); border-top: 1px solid var(--border); box-shadow: 0 -2px 8px rgba(0, 0, 0, .12);
+    }
+    #bulkCount { display: block; flex: 1 1 auto; font-weight: 700; }
+    #bulkClearBtn { display: inline-block; }
+    .bulk-move-label { display: none; }
+    .bulk-actions #printSelectedBtn, .bulk-actions #bulkUnpackBtn { flex: 1 1 40%; }
+    .bulk-actions #printSelectedBtn { order: 2; }
+    .bulk-actions #bulkUnpackBtn { order: 2; }
+    .bulk-actions #bulkLocation { order: 1; flex: 1 1 60%; min-width: 0; font-size: 1rem; }
+    .bulk-actions #bulkMoveBtn { order: 1; flex: 0 0 auto; }
+    main.has-selection { padding-bottom: 190px; }
+
+    .moving-day summary { padding: 6px 0; }
+    .moving-day #mdDestination { max-width: none; margin-bottom: 8px; }
+    dialog#boxDialog .actions button { flex: 1 1 auto; padding: 10px 8px; }
     table, table tbody { display: block; }
     table thead {
       position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
     }
     #boxTable tr {
-      display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 6px;
+      display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 0;
       padding: 10px 0; border-bottom: 1px solid var(--border);
     }
     #boxTable td { display: block; border: 0; padding: 2px 0; grid-column: 2; }
-    #boxTable td:first-child { grid-column: 1; grid-row: span 5; padding-top: 4px; }
+    #boxTable td:first-child { grid-column: 1; grid-row: span 5; padding: 0; }
+    /* The tick box is small, but the whole left edge of the card is its tap area. */
+    #boxTable .row-tick { display: block; height: 100%; margin: 0; padding-top: 2px; }
+    #boxTable .row-select { margin: 0; }
     #boxTable td:nth-child(3)::before, #boxTable td:nth-child(4)::before {
       color: var(--muted); font-weight: 600; font-size: .8rem;
     }
     #boxTable td:nth-child(3)::before { content: "Room: "; }
     #boxTable td:nth-child(4)::before { content: "Now at: "; }
     #boxTable td.contents { max-width: none; }
-    #boxTable td.btns { white-space: normal; text-align: left; padding-top: 6px; }
-    #boxTable td.btns button { margin: 4px 6px 0 0; padding: 8px 12px; font-size: .9rem; }
+    #boxTable td.btns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding-top: 8px; }
+    #boxTable td.btns button { margin: 0; padding: 8px 2px; font-size: .9rem; }
   }
 
   /* ---------- Labels (only visible when printing) ---------- */
@@ -278,7 +333,7 @@
   /* Box view (opened by scanning a label) */
   dialog#boxDialog {
     border: 1px solid var(--border); border-radius: 10px; padding: 18px;
-    width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto;
+    width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow: auto;
   }
   dialog#boxDialog::backdrop { background: rgba(0, 0, 0, .35); }
   #boxDialog h3 { margin: 0; font-size: 2rem; }
@@ -399,11 +454,14 @@
   <div class="header-actions">
     <span class="status" id="statusMsg" role="status"></span>
     <button type="button" class="primary" id="scanOpenBtn">Scan boxes</button>
-    <button type="button" id="refreshBtn">Refresh</button>
-    <button type="button" id="exportBtn">Export backup</button>
-    <button type="button" id="importBtn">Import backup</button>
-    <input type="file" id="importFile" accept="application/json,.json,application/zip,.zip">
-    <button type="button" id="logoutBtn">Sign out</button>
+    <button type="button" id="menuBtn" aria-controls="headerMenu" aria-expanded="false">Menu</button>
+    <div class="header-menu" id="headerMenu">
+      <button type="button" id="refreshBtn">Refresh</button>
+      <button type="button" id="exportBtn">Export backup</button>
+      <button type="button" id="importBtn">Import backup</button>
+      <input type="file" id="importFile" accept="application/json,.json,application/zip,.zip">
+      <button type="button" id="logoutBtn">Sign out</button>
+    </div>
   </div>
 </header>
 
@@ -485,19 +543,24 @@
 
   <section class="card" aria-labelledby="listTitle">
     <h2 id="listTitle">Boxes</h2>
-    <div class="toolbar">
+    <div class="toolbar" id="toolbar">
       <input type="search" id="searchInput" placeholder="Search box number, contents, notes…" aria-label="Search">
+      <button type="button" id="filtersBtn" aria-controls="toolbar" aria-expanded="false">Filters</button>
       <select id="roomFilter" aria-label="Filter by room"></select>
       <select id="locationFilter" aria-label="Filter by location"></select>
       <select id="showFilter" aria-label="Show only"></select>
     </div>
-    <div class="bulk">
+    <div class="bulk" id="bulk">
       <label class="checkbox" style="margin:0"><input type="checkbox" id="selectAll"> Select all shown</label>
-      <button type="button" class="small" id="printSelectedBtn">Print selected labels</button>
-      <span>Move selected to:</span>
-      <input type="text" id="bulkLocation" list="locationList" maxlength="60" placeholder="e.g. Truck" aria-label="New location">
-      <button type="button" class="small" id="bulkMoveBtn">Move</button>
-      <button type="button" class="small" id="bulkUnpackBtn">Mark selected unpacked</button>
+      <div class="bulk-actions" id="bulkActions" role="group" aria-label="Selected boxes">
+        <span class="bulk-count" id="bulkCount"></span>
+        <button type="button" class="small" id="bulkClearBtn">Clear</button>
+        <button type="button" class="small" id="printSelectedBtn">Print selected labels</button>
+        <span class="bulk-move-label">Move selected to:</span>
+        <input type="text" id="bulkLocation" list="locationList" maxlength="60" placeholder="e.g. Truck" aria-label="New location">
+        <button type="button" class="small" id="bulkMoveBtn">Move</button>
+        <button type="button" class="small" id="bulkUnpackBtn">Mark selected unpacked</button>
+      </div>
     </div>
     <div class="stats" id="stats"></div>
     <table>
@@ -1119,7 +1182,12 @@
       setFormCollapsed(false);
     }
     $("boxContents").focus();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // On phones the form is below the Moving day panel, which can be taller than the screen.
+    var top = 0;
+    if (window.matchMedia("(max-width: 640px)").matches) {
+      top = $("formCard").getBoundingClientRect().top + window.scrollY - $("appHeader").offsetHeight - 12;
+    }
+    window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
   }
 
   // Resolves to the saved box, or null if validation failed locally.
@@ -1307,7 +1375,9 @@
       cb.value = b.id;
       cb.checked = !!ticked[b.id];
       cb.setAttribute("aria-label", "Select box " + b.number);
-      tdSel.appendChild(cb);
+      var tick = el("label", { className: "row-tick" });
+      tick.appendChild(cb);
+      tdSel.appendChild(tick);
       tr.appendChild(tdSel);
 
       var tdNum = el("td", { className: "num", text: "#" + b.number });
@@ -1348,8 +1418,10 @@
     });
 
     $("emptyMsg").hidden = shown.length > 0;
-    $("emptyMsg").textContent = boxes.length ? "No boxes match." : "No boxes yet. Add your first box on the left.";
+    $("emptyMsg").textContent = boxes.length ? "No boxes match." : "No boxes yet. Use Add box to add your first one.";
     $("selectAll").checked = shown.length > 0 && shown.every(function (b) { return ticked[b.id]; });
+    renderSelection();
+    renderFilterButton();
 
     var itemCount = boxes.reduce(function (s, b) { return s + b.contents.length; }, 0);
     $("stats").textContent = boxes.length + " box(es), " + itemCount + " item(s) total" +
@@ -1651,6 +1723,27 @@
 
   function clearTicks() {
     document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = false; });
+    renderSelection();
+  }
+
+  // Phones: the actions for ticked boxes are shown only while at least one box is ticked.
+  function renderSelection() {
+    var count = selectedIds().length;
+    $("bulk").classList.toggle("has-selection", count > 0);
+    $("appMain").classList.toggle("has-selection", count > 0);
+    $("bulkCount").textContent = count + " selected";
+  }
+
+  // Phones: the filters are folded away, so the button says how many are in use.
+  function renderFilterButton() {
+    var count = ["roomFilter", "locationFilter", "showFilter"].filter(function (id) { return $(id).value; }).length;
+    $("filtersBtn").textContent = count ? "Filters (" + count + ")" : "Filters";
+    $("filtersBtn").classList.toggle("active", count > 0);
+  }
+
+  function setMenuOpen(open) {
+    $("appHeader").classList.toggle("menu-open", open);
+    $("menuBtn").setAttribute("aria-expanded", String(open));
   }
 
   function selectedIds() {
@@ -3312,6 +3405,22 @@
   $("selectAll").addEventListener("change", function (e) {
     var checked = e.target.checked;
     document.querySelectorAll(".row-select").forEach(function (cb) { cb.checked = checked; });
+    renderSelection();
+  });
+  $("boxTable").addEventListener("change", renderSelection);
+  $("bulkClearBtn").addEventListener("click", function () {
+    clearTicks();
+    $("selectAll").checked = false;
+  });
+  $("filtersBtn").addEventListener("click", function () {
+    var open = $("toolbar").classList.toggle("filters-open");
+    $("filtersBtn").setAttribute("aria-expanded", String(open));
+  });
+  $("menuBtn").addEventListener("click", function () {
+    setMenuOpen(!$("appHeader").classList.contains("menu-open"));
+  });
+  $("headerMenu").addEventListener("click", function (e) {
+    if (e.target.tagName === "BUTTON") setMenuOpen(false);
   });
   $("printSelectedBtn").addEventListener("click", function () {
     printLabels(selectedIds().map(findBox).filter(Boolean));
