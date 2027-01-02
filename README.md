@@ -486,6 +486,13 @@ machine, such as a small cloud server, and move it back afterwards:
 5. After the move, do the same in reverse: export from the other machine,
    import at home, and point the address back.
 
+## Notes on a box
+
+When adding or editing a box, tap the buttons under **Notes** to add common
+notes: Heavy, Lift with two people, This side up, Do not stack, Keep dry,
+Liquids and Sharp items. Tap again to take one out. You can still type your own
+notes next to them. Notes are printed on the label and can be searched.
+
 ## Photos
 
 Each box can have up to 5 photos of its contents — handy for finding things

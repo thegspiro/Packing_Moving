@@ -115,6 +115,10 @@
   }
   .photo-remove:hover { background: rgba(0, 0, 0, .85); }
   #formAddPhotoBtn { margin-top: 8px; }
+  .note-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .note-buttons button[aria-pressed="true"] { background: #dbeafe; border-color: var(--accent); color: #1e40af; }
+  .note-buttons button:disabled { cursor: not-allowed; }
+  @media (max-width: 640px) { .note-buttons button { min-height: 44px; padding: 8px 12px; font-size: .9rem; } }
 
   /* Moving day panel and scan mode */
   .moving-day { grid-column: 1 / -1; }
@@ -463,6 +467,7 @@
 
       <label for="boxNotes">Notes (optional)</label>
       <input type="text" id="boxNotes" maxlength="200" placeholder="e.g. Heavy">
+      <div class="note-buttons" id="noteButtons" role="group" aria-label="Common notes"></div>
 
       <div class="checks">
         <label class="checkbox"><input type="checkbox" id="boxFragile"> Fragile</label>
@@ -1082,12 +1087,56 @@
     $("formOpenBtn").setAttribute("aria-expanded", String(!collapsed));
   }
 
+  // Notes that can be added with one tap. They are ordinary text in Notes, separated by commas.
+  var QUICK_NOTES = ["Heavy", "Lift with two people", "This side up", "Do not stack", "Keep dry", "Liquids", "Sharp items"];
+
+  function isNote(part, note) { return part.trim().toLowerCase() === note.toLowerCase(); }
+
+  function hasNote(text, note) {
+    return text.split(",").some(function (part) { return isNote(part, note); });
+  }
+
+  // Adds the note to the text, or takes it out if it is already there. Anything else typed is kept.
+  function toggleNote(text, note) {
+    if (hasNote(text, note)) {
+      return text.split(",").filter(function (part) { return !isNote(part, note); }).join(",").trim();
+    }
+    var before = text.replace(/[\s,]+$/, "");
+    return before ? before + ", " + note : note;
+  }
+
+  // Shows which notes are in the text, and turns off any that no longer fit.
+  function renderNoteButtons() {
+    var text = $("boxNotes").value;
+    Array.prototype.forEach.call($("noteButtons").children, function (btn) {
+      var note = btn.textContent;
+      var on = hasNote(text, note);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.disabled = !on && toggleNote(text, note).length > MAX_NOTES;
+    });
+  }
+
+  function buildNoteButtons() {
+    QUICK_NOTES.forEach(function (note) {
+      var btn = el("button", { className: "small", text: note });
+      btn.type = "button";
+      btn.addEventListener("click", function () {
+        $("boxNotes").value = toggleNote($("boxNotes").value, note);
+        renderNoteButtons();
+      });
+      $("noteButtons").appendChild(btn);
+    });
+    $("boxNotes").addEventListener("input", renderNoteButtons);
+    renderNoteButtons();
+  }
+
   function resetForm() {
     if (formOpenedByEdit) {
       formOpenedByEdit = false;
       setFormCollapsed(true);
     }
     $("boxForm").reset();
+    renderNoteButtons();
     $("boxId").value = "";
     $("boxRev").value = "";
     $("boxNumber").value = nextNumber();
@@ -1108,6 +1157,7 @@
     $("boxLocation").value = box.location;
     $("boxContents").value = box.contents.join("\n");
     $("boxNotes").value = box.notes;
+    renderNoteButtons();
     $("boxFragile").checked = box.fragile;
     $("boxOpenFirst").checked = box.openFirst;
     setFormPhotos(box.photos);
@@ -3257,6 +3307,7 @@
   }
 
   // ---------- Wire up ----------
+  buildNoteButtons();
   $("boxForm").addEventListener("submit", function (e) {
     e.preventDefault();
     submitForm();
