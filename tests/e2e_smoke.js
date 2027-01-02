@@ -315,6 +315,69 @@ function check(cond, msg) {
     await page.emulateMedia({ media: 'screen' });
   }
 
+  // 4x6 labels: long text wraps and pushes what is below it down, instead of being cut off.
+  const longText = 'Upstairs guest bedroom closet and hallway linen storage area'; // 60 characters, the most allowed
+  const longNotes = ('Heavy on one side, lift with two people. ' + 'Keep upright and do not stack on top. '.repeat(5)).slice(0, 200).trim();
+  const longItem = 'Winter coats, scarves and gloves from the hall closet, plus the two spare blankets';
+  const labelCases = {
+    'short text': { room: 'Kitchen', location: 'Truck', contents: ['Plates'], notes: '' },
+    'two-line room': { room: 'Upstairs guest bedroom', location: 'Truck', contents: [longItem, 'Lamp'], notes: longNotes },
+    'long location, no room': { room: '', location: longText, contents: [longItem], notes: 'Heavy' },
+    'everything long': { room: longText, location: longText, contents: Array(40).fill(longItem), notes: longNotes, fragile: true, openFirst: true },
+    'no spaces': { room: 'W'.repeat(60), location: 'W'.repeat(60), contents: ['W'.repeat(200)], notes: 'W'.repeat(200), fragile: true, openFirst: true }
+  };
+  for (const [name, fields] of Object.entries(labelCases)) {
+    // Swap this box's data in the server's reply, so the test's own boxes stay as they are.
+    await page.route('**/api/boxes', async route => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      body.boxes = [Object.assign({}, body.boxes[0], { fragile: false, openFirst: false }, fields)];
+      await route.fulfill({ response, json: body });
+    });
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 1);
+    await page.evaluate(() => { window.print = () => {}; });
+    await page.click('#boxTable button:has-text("Print")');
+    await page.check('input[name="labelSize"][value="4x6"]');
+    await page.fill('#labelCopies', '2');
+    await page.click('#sizeDialog button[value="print"]');
+    await page.waitForSelector('#printArea .label', { state: 'attached' });
+    await page.emulateMedia({ media: 'print' });
+    const problems = await page.$$eval('#printArea .label', labels => labels.flatMap(l => {
+      const found = [];
+      const clipNotesAllowed = l.classList.contains('clip-notes');
+      const box = l.getBoundingClientRect();
+      let bottom = box.top;
+      for (const part of l.children) {
+        const r = part.getBoundingClientRect();
+        if (r.top < bottom - 0.5) found.push(part.className + ' overlaps the line above');
+        if (r.bottom > box.bottom + 0.5) found.push(part.className + ' runs off the label');
+        bottom = r.bottom;
+      }
+      for (const part of l.querySelectorAll('.lbl-room, .lbl-location, .lbl-notes, .lbl-contents')) {
+        if (part.classList.contains('lbl-notes') && clipNotesAllowed) continue;
+        if (part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1) found.push(part.className + ' is cut off');
+      }
+      return found;
+    }));
+    check(problems.length === 0, `4x6 ${name}: text wraps with nothing cut off or overlapping ${problems.join('; ')}`);
+    const shape = await page.$eval('#printArea .label', l => {
+      const room = l.querySelector('.lbl-room');
+      const range = document.createRange();
+      if (room) range.selectNodeContents(room);
+      return { lines: room ? range.getClientRects().length : 0, size: room ? room.style.fontSize : '',
+        clipped: l.classList.contains('clip-notes'), items: l.querySelectorAll('.lbl-contents li').length };
+    });
+    if (name === 'short text') check(shape.lines === 1 && shape.size === '', '4x6: a short room name stays on one line at full size');
+    if (name === 'two-line room') check(shape.lines === 2 && shape.size === '' && !shape.clipped, '4x6: a longer room name uses a second line at full size');
+    if (name === 'everything long') check(shape.items > 1, '4x6: contents still listed when everything is long (' + shape.items + ' lines)');
+    await page.emulateMedia({ media: 'screen' });
+    await page.unroute('**/api/boxes');
+  }
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll('#boxTable tr').length === 4);
+
   // ---------- Photos ----------
   // A camera-sized JPEG drawn in the browser, with fake location metadata tucked in so we can
   // check that the page's re-encoding strips it.
