@@ -63,6 +63,9 @@ function check(cond, msg) {
   check(await page.inputValue('#boxNumber') === '3', 'next box number auto-filled');
   check(await page.isVisible('#boxForm') && await page.isHidden('#formOpenBtn') && await page.isHidden('#formToggle'),
         'desktop: Add box form always shown');
+  check(await page.isHidden('#menuBtn') && await page.isHidden('#filtersBtn') && await page.isHidden('#bulkClearBtn') &&
+        await page.isVisible('#refreshBtn') && await page.isVisible('#roomFilter') && await page.isVisible('#bulkMoveBtn'),
+        'desktop: every button and filter is shown, with no Menu or Filters button');
 
   // Add a box with the new fields.
   await page.fill('#boxRoom', 'Kitchen');
@@ -259,6 +262,73 @@ function check(cond, msg) {
         'phone: Edit opens the form');
   await phone.click('#cancelEditBtn');
   check(await phone.isHidden('#boxForm'), 'phone: after Cancel edit the form folds away again');
+
+  // Phones: the header menu, filters and actions for ticked boxes stay out of the way until needed.
+  const firstBoxTop = await phone.evaluate(() =>
+    Math.round(document.querySelector('#boxTable tr').getBoundingClientRect().top + window.scrollY));
+  check(firstBoxTop < 844 / 2, 'phone: the first box is in the top half of the screen (' + firstBoxTop + 'px)');
+  check(await phone.isVisible('#scanOpenBtn') && await phone.isHidden('#exportBtn'), 'phone: Scan boxes is outside the menu');
+  await phone.click('#menuBtn');
+  check(await phone.isVisible('#exportBtn') && await phone.isVisible('#logoutBtn') &&
+        (await phone.getAttribute('#menuBtn', 'aria-expanded')) === 'true', 'phone: Menu shows the other buttons');
+  await phone.click('#menuBtn');
+  check(await phone.isHidden('#exportBtn'), 'phone: Menu closes again');
+
+  check(await phone.isHidden('#showFilter'), 'phone: filters folded away');
+  await phone.click('#filtersBtn');
+  await phone.selectOption('#showFilter', 'openFirst');
+  await phone.click('#filtersBtn');
+  check(await phone.isHidden('#showFilter') && (await phone.textContent('#filtersBtn')) === 'Filters (1)',
+        'phone: the Filters button says a filter is on while they are folded away');
+  await phone.click('#filtersBtn');
+  await phone.selectOption('#showFilter', '');
+  await phone.click('#filtersBtn');
+  check((await phone.textContent('#filtersBtn')) === 'Filters', 'phone: the count goes when the filter does');
+
+  check(await phone.isHidden('#bulkMoveBtn'), 'phone: no actions for ticked boxes until one is ticked');
+  await phone.click('#boxTable tr:nth-child(1) .row-tick', { position: { x: 30, y: 60 } });
+  await phone.check('#boxTable tr:nth-child(2) .row-select');
+  const bar = await phone.evaluate(() => {
+    const r = document.getElementById('bulkActions').getBoundingClientRect();
+    return { top: r.top, bottom: Math.round(r.bottom), screen: window.innerHeight };
+  });
+  check((await phone.textContent('#bulkCount')) === '2 selected' && bar.top > 0 && bar.bottom === bar.screen,
+        'phone: ticking boxes (anywhere on the left edge) shows their actions at the bottom (' + JSON.stringify(bar) + ')');
+  await phone.click('#bulkClearBtn');
+  check(await phone.isHidden('#bulkMoveBtn') && (await phone.$$('.row-select:checked')).length === 0,
+        'phone: Clear unticks the boxes and hides the actions');
+
+  // Everything that can be tapped is big enough, and no field makes an iPhone zoom in (text under 16px).
+  for (const width of [390, 320]) {
+    await phone.setViewportSize({ width, height: 700 });
+    const bad = await phone.evaluate(() => {
+      const shown = [...document.querySelectorAll('#appHeader button, #appMain button, #appMain input, #appMain select')]
+        .filter(e => e.offsetParent && e.type !== 'checkbox');
+      return shown.filter(e => e.getBoundingClientRect().height < 44 ||
+        (e.tagName !== 'BUTTON' && parseFloat(getComputedStyle(e).fontSize) < 16) ||
+        (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1)).map(e => e.id || e.textContent.trim());
+    });
+    check(bad.length === 0, 'phone: buttons and fields are easy to tap at ' + width + 'px (' + bad.join(', ') + ')');
+  }
+  await phone.setViewportSize({ width: 390, height: 844 });
+
+  // Edit must bring the form into view even when a tall Moving day panel is open above it.
+  await phone.evaluate(() => {
+    document.getElementById('movingDay').open = true;
+    document.getElementById('mdMissing').style.minHeight = '1500px';
+  });
+  await phone.click('#boxTable tr:first-child button:has-text("Edit")');
+  await phone.waitForFunction(() => {
+    const top = document.getElementById('formTitle').getBoundingClientRect().top;
+    return top >= document.getElementById('appHeader').getBoundingClientRect().bottom && top < 300;
+  }, null, { timeout: 4000 });
+  check(true, 'phone: Edit scrolls to the form below an open Moving day panel');
+  await phone.click('#cancelEditBtn');
+  await phone.evaluate(() => {
+    document.getElementById('movingDay').open = false;
+    document.getElementById('mdMissing').style.minHeight = '';
+  });
+
   const sectionOrder = await phone.$$eval('#boxDialog .bv-section h4', hs => hs.map(h => h.textContent.replace(/ \(\d+\)$/, '')));
   check(sectionOrder.slice(0, 3).join('|') === 'Move to|Unpacking|Scan mode' &&
         sectionOrder[sectionOrder.length - 1] === 'Link for NFC tags',
