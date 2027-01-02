@@ -315,6 +315,41 @@
   #boxDialog .scan-result-text { font-size: 1.15rem; font-weight: 700; color: #067647; }
   #boxDialog .scan-result button { margin-top: 8px; }
 
+  /* Scan boxes: live camera screen */
+  dialog#scanDialog {
+    border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+    width: min(480px, 100vw); max-width: 100vw; max-height: 100vh; overflow: auto;
+  }
+  dialog#scanDialog::backdrop { background: rgba(0, 0, 0, .6); }
+  #scanDialog h3 { margin: 0 0 8px; font-size: 1.3rem; overflow-wrap: anywhere; }
+  #scanDialog h3:focus { outline: none; }
+  #scanDialog .sc-choice { display: flex; align-items: center; gap: 8px; margin: 14px 0 6px; font-size: 1.05rem; }
+  #scanDialog .sc-choice input { width: auto; margin: 0; }
+  #scanDialog .sc-places { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  #scanDialog .sc-places button, #scanDialog .actions button { padding: 12px 14px; font-size: 1rem; }
+  #scanDialog .sc-places button[aria-pressed="true"] { border-color: var(--accent); background: #dbeafe; font-weight: 700; }
+  #scCamera { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+  #scCamera video { display: block; width: 100%; height: min(100vw, 42vh); object-fit: cover; }
+  #scMessage { margin: 8px 0; font-weight: 600; }
+  #scMessage.warn { color: var(--danger); }
+  #scCount { margin-top: 8px; font-weight: 600; }
+  #scResults { list-style: none; margin: 8px 0 0; padding: 0; max-height: 30vh; overflow: auto; }
+  #scResults li {
+    display: flex; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 8px 10px; margin-bottom: 6px; border-radius: 8px; background: #f0f2f5; border: 1px solid var(--border);
+  }
+  #scResults li.ok { background: #ecfdf3; border-color: #6ce9a6; }
+  #scResults li.bad { background: #fde2e1; border-color: var(--danger); }
+  #scResults .sc-text { min-width: 0; overflow-wrap: anywhere; }
+  #scResults .sc-box { font-weight: 700; }
+  #scResults li:first-child .sc-box { font-size: 1.3rem; }
+  #scResults button { flex: 0 0 auto; padding: 10px 12px; }
+  #scNumberForm { display: flex; gap: 8px; margin-top: 8px; }
+  #scNumberForm input { flex: 1 1 auto; min-width: 0; }
+  @media (max-width: 640px) {
+    dialog#scanDialog { width: 100vw; height: 100vh; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  }
+
   /* Photo viewer */
   dialog#photoDialog {
     border: 1px solid var(--border); border-radius: 10px; padding: 12px;
@@ -357,6 +392,7 @@
   <h1>Packing Tracker</h1>
   <div class="header-actions">
     <span class="status" id="statusMsg" role="status"></span>
+    <button type="button" class="primary" id="scanOpenBtn">Scan boxes</button>
     <button type="button" id="refreshBtn">Refresh</button>
     <button type="button" id="exportBtn">Export backup</button>
     <button type="button" id="importBtn">Import backup</button>
@@ -576,6 +612,37 @@
   </div>
 </dialog>
 
+<dialog id="scanDialog" aria-labelledby="scTitle">
+  <h3 id="scTitle" tabindex="-1" autofocus>Scan boxes</h3>
+  <form id="scSetup">
+    <div class="hint">What should happen to each box you scan?</div>
+    <label class="sc-choice"><input type="radio" name="scKind" value="move" checked> Move it to</label>
+    <input type="text" id="scTarget" list="locationList" maxlength="60" placeholder="e.g. Truck"
+           aria-label="Move each scanned box to">
+    <div class="sc-places" id="scPlaces"></div>
+    <label class="sc-choice"><input type="radio" name="scKind" value="unpack"> Mark it unpacked</label>
+    <div class="actions">
+      <button type="submit" class="primary" id="scStart">Start scanning</button>
+      <button type="button" id="scCancel">Cancel</button>
+    </div>
+  </form>
+  <div id="scRun" hidden>
+    <div id="scCamera" hidden><video id="scVideo" playsinline muted></video></div>
+    <div id="scMessage" role="status"></div>
+    <form id="scNumberForm">
+      <input type="text" id="scNumber" inputmode="numeric" maxlength="300" autocomplete="off"
+             placeholder="Label won't scan? Box number" aria-label="Box number">
+      <button type="submit">Enter</button>
+    </form>
+    <div id="scCount"></div>
+    <ol id="scResults" aria-live="polite"></ol>
+    <div class="actions">
+      <button type="button" class="primary" id="scDone">Done</button>
+      <button type="button" id="scChange">Change</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="photoDialog" aria-labelledby="pvTitle">
   <h3 id="pvTitle"></h3>
   <img id="pvImage" alt="">
@@ -677,7 +744,9 @@
   }
 
   // body is sent as JSON, unless contentType is given: then body (a Blob or File) is sent as-is.
-  function api(method, path, body, contentType) {
+  // With timeoutMs, a request that takes longer counts as "can't reach the server": on a phone that
+  // has left the home network, a request can otherwise hang for a minute or more before it fails.
+  function api(method, path, body, contentType, timeoutMs) {
     var opts = {
       method: method,
       credentials: "same-origin",
@@ -687,8 +756,19 @@
       opts.headers["Content-Type"] = contentType || "application/json";
       opts.body = contentType ? body : JSON.stringify(body);
     }
+    var timer = null;
+    if (timeoutMs && typeof window.AbortController === "function") {
+      var controller = new AbortController();
+      opts.signal = controller.signal;
+      timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+    }
+    var unreachable = function () {
+      clearTimeout(timer);
+      throw new ApiError(0, "Can't reach the server. Check that the container is running.");
+    };
     return fetch(path, opts).then(function (res) {
-      return res.text().then(function (text) {
+      return res.text().catch(unreachable).then(function (text) {
+        clearTimeout(timer);
         var data = {};
         if (text) {
           try { data = JSON.parse(text); } catch (err) { data = {}; }
@@ -697,9 +777,7 @@
         if (!res.ok) throw new ApiError(res.status, data.error || ("Request failed (" + res.status + ")"));
         return data;
       });
-    }, function () {
-      throw new ApiError(0, "Can't reach the server. Check that the container is running.");
-    });
+    }, unreachable);
   }
 
   function reportError(err) {
@@ -708,8 +786,9 @@
     alert(err && err.message ? err.message : "Something went wrong.");
   }
 
-  function loadBoxes() {
-    return api("GET", "/api/boxes").then(function (data) {
+  function loadBoxes(timeoutMs) {
+    return api("GET", "/api/boxes", undefined, undefined, timeoutMs).then(function (data) {
+      trackerDownUntil = 0;
       boxes = Array.isArray(data.boxes) ? data.boxes : [];
       applyPending(boxes);
       boxesLoaded = true;
@@ -728,6 +807,7 @@
     $("appMain").hidden = true;
     $("scanBanner").hidden = true;
     $("offlineBanner").hidden = true;
+    closeScanner(); // it would cover the sign-in form
     $("loginView").hidden = false;
     $("loginPassword").value = "";
     $("loginPassword").focus();
@@ -743,7 +823,7 @@
     api("GET", "/api/config")
       .then(function (cfg) { publicUrl = typeof cfg.publicUrl === "string" ? cfg.publicUrl : ""; })
       .catch(function (err) { console.error("Packing Tracker: could not load settings", err); })
-      .then(loadBoxes)
+      .then(function () { return loadBoxes(); })
       .then(function () {
         offerLegacyCopy();
         openBoxFromHash();
@@ -1473,8 +1553,11 @@
 
   function freshScannedBox(id) {
     var changes = manualChanges[id] || 0;
-    var fresh = offlineMode || navigator.onLine === false ? Promise.resolve() :
-      loadBoxes().catch(function (err) { if (err.status !== 0) throw err; });
+    var fresh = trackerUnreachable() ? Promise.resolve() :
+      loadBoxes(QUICK_TIMEOUT_MS).catch(function (err) {
+        if (err.status !== 0) throw err;
+        trackerDownUntil = Date.now() + TRACKER_DOWN_MS;
+      });
     return fresh.then(function () {
       if ((manualChanges[id] || 0) !== changes) return null;
       var box = findBox(id);
@@ -1825,7 +1908,7 @@
                  " as printed. Cancel if printing failed or was cancelled, and " +
                  (ids.length === 1 ? "it stays" : "they stay") + " on the list of labels to print.")) return;
     api("POST", "/api/boxes/labels", { ids: ids })
-      .then(loadBoxes)
+      .then(function () { return loadBoxes(); })
       .catch(reportError);
   }
 
@@ -2162,8 +2245,10 @@
     // The close event arrives a moment after close(). If a box was opened again in between
     // (e.g. a label scanned right after closing), this event is stale: leave that box alone.
     if ($("boxDialog").open) return;
+    var closedId = viewedBoxId;
     viewedBoxId = null;
-    clearHash();
+    // Another box's link may have arrived since (its own event comes next): don't wipe that scan.
+    if (boxIdFromHash() === closedId) clearHash();
   });
   $("bvClose").addEventListener("click", closeBoxView);
   $("bvCopyLink").addEventListener("click", copyBoxLink);
@@ -2208,6 +2293,396 @@
   });
   window.addEventListener("hashchange", openBoxFromHash);
 
+  // ---------- Scan boxes: live camera ----------
+  // Scans one label after another without leaving the page. Starting it turns scan mode on, so NFC
+  // tags and the phone's own camera app do the same thing meanwhile. Browsers only allow the live
+  // camera over HTTPS (or on localhost); without it, this screen offers those two and box numbers.
+  var SCANNER_TICK_MS = 120;        // pause between looks at the camera picture
+  var SCANNER_REPEAT_MS = 3000;     // a label must be out of view this long to count again
+  var SCANNER_FRAME = 720;          // pixels; the centre square of the picture is searched
+  var SCANNER_MAX_RESULTS = 30;
+  var scanner = { run: 0, mode: null, stream: null, timer: null, detector: null, lastText: "", lastSeen: 0,
+                  queue: Promise.resolve(), audio: null, wakeLock: null, needsScanMode: false };
+  var jsqrLoading = null;
+
+  function openScanner() {
+    $("scResults").textContent = "";
+    $("scNumber").value = "";
+    var mode = getScanMode();
+    var dialog = $("scanDialog");
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    if (mode) runScanner(mode);
+    else showScannerSetup(null);
+  }
+
+  function closeScanner() {
+    stopCamera();
+    var dialog = $("scanDialog");
+    if (dialog.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+  }
+
+  function showScannerSetup(mode) {
+    stopCamera();
+    $("scTitle").textContent = "Scan boxes";
+    $("scSetup").hidden = false;
+    $("scRun").hidden = true;
+    var kind = mode ? mode.kind : "move";
+    document.querySelector('input[name="scKind"][value="' + kind + '"]').checked = true;
+    $("scTarget").value = mode ? mode.target : "";
+    var places = $("scPlaces");
+    places.textContent = "";
+    allLocations().forEach(function (loc) {
+      var btn = el("button", { type: "button", text: loc });
+      btn.addEventListener("click", function () {
+        $("scTarget").value = loc;
+        document.querySelector('input[name="scKind"][value="move"]').checked = true;
+        markScannerPlace();
+      });
+      places.appendChild(btn);
+    });
+    markScannerPlace();
+  }
+
+  function markScannerPlace() {
+    var target = cleanString($("scTarget").value, MAX_LOCATION);
+    $("scPlaces").querySelectorAll("button").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", String(btn.textContent === target));
+    });
+  }
+
+  function runScanner(mode) {
+    scanner.mode = mode;
+    scanner.lastText = "";
+    $("scSetup").hidden = true;
+    $("scRun").hidden = false;
+    $("scTitle").textContent = mode.kind === "unpack" ? "Marking boxes unpacked" : "Moving boxes to " + mode.target;
+    renderScannerCount();
+    prepareSound();
+    startCamera();
+  }
+
+  function setScannerMessage(text, warn) {
+    $("scMessage").textContent = text;
+    $("scMessage").classList.toggle("warn", !!warn);
+  }
+
+  function renderScannerCount() {
+    var mode = scanner.mode;
+    if (!mode) return;
+    $("scCount").textContent = mode.kind === "unpack"
+      ? countWhere(function (b) { return !!b.unpacked; }) + " of " + boxes.length + " boxes unpacked"
+      : countWhere(function (b) { return b.location === mode.target; }) + " of " + boxes.length + " boxes at " + mode.target;
+  }
+
+  function stopCamera() {
+    scanner.run++; // anything still starting or looking for the old run gives up
+    clearTimeout(scanner.timer);
+    if (scanner.stream) scanner.stream.getTracks().forEach(function (t) { t.stop(); });
+    scanner.stream = null;
+    $("scVideo").srcObject = null;
+    $("scCamera").hidden = true;
+    if (scanner.wakeLock) scanner.wakeLock.release().catch(function () {});
+    scanner.wakeLock = null;
+  }
+
+  function cameraProblem(err) {
+    var name = err && err.name;
+    if (name === "NotAllowedError") return "This browser isn't allowed to use the camera. Allow it in the browser's site settings, then tap Scan boxes again.";
+    if (name === "NotFoundError" || name === "OverconstrainedError") return "No camera was found on this device.";
+    if (name === "NotReadableError") return "The camera is being used by another app. Close that app, then tap Scan boxes again.";
+    return "The camera couldn't be started.";
+  }
+
+  var SCANNER_OTHER_WAYS = " Scan mode is on, so you can scan labels with the phone's camera app or tap NFC tags, or type box numbers here.";
+
+  function scannerNeedsScanMode(needed) {
+    scanner.needsScanMode = needed;
+    $("scDone").textContent = needed ? "Close (scan mode stays on)" : "Done";
+  }
+
+  function startCamera() {
+    stopCamera();
+    var run = scanner.run;
+    var current = function () { return run === scanner.run; };
+    scannerNeedsScanMode(false);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      scannerNeedsScanMode(true);
+      setScannerMessage((window.isSecureContext ? "This browser can't use the camera here." :
+        "The live camera only works when the tracker is opened over https://.") + SCANNER_OTHER_WAYS);
+      return;
+    }
+    setScannerMessage("Starting the camera…");
+    navigator.mediaDevices.getUserMedia({ audio: false, video: {
+      facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } })
+      .then(function (stream) {
+        if (!current()) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+        scanner.stream = stream;
+        $("scCamera").hidden = false;
+        $("scVideo").srcObject = stream;
+        return Promise.all([$("scVideo").play(), chooseDetector()]).then(function () {
+          if (!current()) return;
+          setScannerMessage("Point the camera at a box's QR code.");
+          keepScreenOn(run);
+          lookForCode(run);
+        });
+      })
+      .catch(function (err) {
+        if (!current()) return;
+        console.error("Packing Tracker: could not start scanning", err);
+        stopCamera();
+        scannerNeedsScanMode(true);
+        setScannerMessage(cameraProblem(err) + SCANNER_OTHER_WAYS, true);
+      });
+  }
+
+  // The screen would otherwise switch off while a box is being carried. Not every browser can.
+  function keepScreenOn(run) {
+    if (!navigator.wakeLock) return;
+    navigator.wakeLock.request("screen").then(function (lock) {
+      if (run === scanner.run) scanner.wakeLock = lock;
+      else lock.release().catch(function () {});
+    }).catch(function (err) { console.warn("Packing Tracker: the screen may switch off while scanning", err); });
+  }
+
+  // Resolves once scanner.detector(canvas) can be used; it resolves to the code's text or "".
+  // The browser's own reader is used where there is one (e.g. Chrome on Android), else jsQR.
+  function chooseDetector() {
+    if (scanner.detector) return Promise.resolve();
+    var native = typeof window.BarcodeDetector === "function"
+      ? window.BarcodeDetector.getSupportedFormats().catch(function () { return []; }) : Promise.resolve([]);
+    return native.then(function (formats) {
+      if (formats.indexOf("qr_code") === -1) return loadJsqr();
+      var reader = new window.BarcodeDetector({ formats: ["qr_code"] });
+      scanner.detector = function (canvas) {
+        return reader.detect(canvas).then(function (codes) { return codes.length ? codes[0].rawValue : ""; },
+          function (err) {
+            console.warn("Packing Tracker: the built-in code reader failed, using jsQR", err);
+            return loadJsqr().then(function () { return ""; });
+          });
+      };
+    });
+  }
+
+  function loadJsqr() {
+    if (!jsqrLoading) {
+      jsqrLoading = new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        script.src = "/jsqr.js";
+        script.onload = resolve;
+        script.onerror = function () {
+          jsqrLoading = null;
+          script.remove();
+          reject(new Error("The QR code reader could not be loaded."));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return jsqrLoading.then(function () {
+      scanner.detector = function (canvas) {
+        var img = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+        var code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+        return Promise.resolve(code ? code.data : "");
+      };
+    });
+  }
+
+  var scanCanvas = null;
+
+  function lookForCode(run) {
+    if (run !== scanner.run) return;
+    var video = $("scVideo");
+    var side = Math.min(video.videoWidth, video.videoHeight);
+    var looked = Promise.resolve("");
+    if (side && video.readyState >= 2) {
+      scanCanvas = scanCanvas || document.createElement("canvas");
+      var size = Math.min(side, SCANNER_FRAME);
+      scanCanvas.width = scanCanvas.height = size;
+      scanCanvas.getContext("2d", { willReadFrequently: true }).drawImage(video,
+        (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, size, size);
+      looked = scanner.detector(scanCanvas);
+    }
+    looked.then(function (text) {
+      if (run === scanner.run && text) codeSeen(text);
+    }).catch(function (err) {
+      console.error("Packing Tracker: could not read the camera picture", err);
+    }).then(function () {
+      if (run === scanner.run) scanner.timer = setTimeout(function () { lookForCode(run); }, SCANNER_TICK_MS);
+    });
+  }
+
+  // The same label stays in view for many pictures: only its first sighting counts.
+  function codeSeen(text) {
+    var now = Date.now();
+    var repeat = text === scanner.lastText && now - scanner.lastSeen < SCANNER_REPEAT_MS;
+    scanner.lastText = text;
+    scanner.lastSeen = now;
+    if (!repeat) scannerInput(text);
+  }
+
+  // Accepts a label's link (whatever address it was printed with) or a typed box number.
+  function scannerInput(text) {
+    var link = /#box=([A-Za-z0-9-]{1,64})$/.exec(text);
+    var number = /^#?([0-9]{1,6})$/.exec(text);
+    if (!link && !number) {
+      signal(false);
+      setScannerMessage("That isn't a box label from this tracker.", true);
+      return;
+    }
+    setScannerMessage("");
+    signal(true);
+    var match = link ? function (b) { return b.id === link[1]; }
+                     : function (b) { return b.number === Number(number[1]); };
+    var row = addScannerRow(boxes.filter(match)[0] || null, number ? "Box " + number[1] : "Box");
+    var mode = scanner.mode;
+    // One at a time, in the order scanned; the camera carries on meanwhile.
+    scanner.queue = scanner.queue.then(function () { return applyScan(row, match, mode); });
+  }
+
+  function addScannerRow(box, name) {
+    var li = el("li");
+    var text = el("div", { className: "sc-text" });
+    var row = { li: li, title: el("div", { className: "sc-box", text: name }), status: el("div", { text: "Saving…" }), undo: null };
+    text.appendChild(row.title);
+    text.appendChild(row.status);
+    li.appendChild(text);
+    if (box) titleScannerRow(row, box);
+    var list = $("scResults");
+    list.insertBefore(li, list.firstChild);
+    while (list.children.length > SCANNER_MAX_RESULTS) list.removeChild(list.lastChild);
+    list.scrollTop = 0;
+    return row;
+  }
+
+  function titleScannerRow(row, box) {
+    row.title.textContent = "Box " + box.number + (box.room ? " → " + box.room : "");
+    if (box.openFirst) row.title.appendChild(el("span", { className: "tag first", text: "OPEN FIRST" }));
+    if (box.fragile) row.title.appendChild(el("span", { className: "tag", text: "FRAGILE" }));
+  }
+
+  function finishScannerRow(row, text, good, undo) {
+    row.li.className = good ? "ok" : "bad";
+    row.status.textContent = text;
+    if (row.undo) row.undo.remove();
+    row.undo = null;
+    if (undo) {
+      row.undo = el("button", { type: "button", text: "Undo" });
+      row.undo.addEventListener("click", function () {
+        row.undo.disabled = true;
+        scanner.queue = scanner.queue.then(undo).catch(function (err) { failScannerRow(row, err); });
+      });
+      row.li.appendChild(row.undo);
+    }
+    renderScannerCount();
+  }
+
+  function failScannerRow(row, err) {
+    if (!err || err.status !== 401) console.error("Packing Tracker:", err);
+    signal(false);
+    finishScannerRow(row, "Not saved: " + (err && err.message ? err.message : "something went wrong."), false, null);
+  }
+
+  function applyScan(row, match, mode) {
+    // A box added on another device since this list was loaded is found by loading it again.
+    var known = boxes.some(match) || trackerUnreachable() ? Promise.resolve() :
+      loadBoxes(QUICK_TIMEOUT_MS).catch(function (err) { if (err.status !== 0) throw err; });
+    return known.then(function () {
+      var found = boxes.filter(match)[0];
+      if (!found) throw new ApiError(404, "that box isn't in the tracker.");
+      return freshScannedBox(found.id);
+    }).then(function (box) {
+      if (!box) return finishScannerRow(row, "Changed by hand meanwhile; left as it is.", true, null);
+      var id = box.id, from = box.location;
+      titleScannerRow(row, box);
+      if (mode.kind === "unpack") {
+        if (box.unpacked) return finishScannerRow(row, "Already unpacked", true, null);
+        return sendUnpack([id], true).then(function (res) {
+          finishScannerRow(row, "✓ Marked unpacked" + (res.saved ? SAVED_NOTE : ""), true, function () {
+            return sendUnpack([id], false).then(function (undone) {
+              finishScannerRow(row, "Undone: still packed" + (undone.saved ? SAVED_NOTE : ""), true, null);
+            });
+          });
+        });
+      }
+      if (from === mode.target) return finishScannerRow(row, "Already at " + mode.target, true, null);
+      return sendMove([id], mode.target).then(function (res) {
+        finishScannerRow(row, "✓ Moved to " + mode.target + (res.saved ? SAVED_NOTE : ""), true, function () {
+          return sendMove([id], from).then(function (undone) {
+            finishScannerRow(row, "Undone: back at " + from + (undone.saved ? SAVED_NOTE : ""), true, null);
+          });
+        });
+      });
+    }).catch(function (err) { failScannerRow(row, err); });
+  }
+
+  // Browsers only allow sound that starts from a tap, so this runs when scanning is started.
+  function prepareSound() {
+    var Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    try {
+      scanner.audio = scanner.audio || new Audio();
+      if (scanner.audio.state !== "running") scanner.audio.resume().catch(function () {});
+    } catch (err) {
+      console.warn("Packing Tracker: no sound while scanning", err);
+    }
+  }
+
+  // A high beep and a short buzz for a label that was read; low and long for a problem.
+  function signal(good) {
+    if (navigator.vibrate) navigator.vibrate(good ? 80 : [200, 100, 200]);
+    var audio = scanner.audio;
+    if (!audio || audio.state !== "running") return;
+    var tone = audio.createOscillator(), volume = audio.createGain();
+    tone.frequency.value = good ? 1000 : 220;
+    volume.gain.value = 0.2;
+    tone.connect(volume);
+    volume.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + (good ? 0.12 : 0.45));
+  }
+
+  $("scanOpenBtn").addEventListener("click", openScanner);
+  $("scTarget").addEventListener("input", function () {
+    document.querySelector('input[name="scKind"][value="move"]').checked = true;
+    markScannerPlace();
+  });
+  $("scSetup").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var kind = document.querySelector('input[name="scKind"]:checked').value;
+    var target = kind === "move" ? cleanString($("scTarget").value, MAX_LOCATION) : "";
+    if (kind === "move" && !target) {
+      alert("Choose or type where the boxes are going, e.g. Truck.");
+      return;
+    }
+    startScanMode(kind, target);
+    runScanner({ kind: kind, target: target });
+  });
+  $("scNumberForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = $("scNumber").value.trim();
+    $("scNumber").value = "";
+    if (text) scannerInput(text);
+  });
+  $("scCancel").addEventListener("click", closeScanner);
+  $("scChange").addEventListener("click", function () { showScannerSetup(scanner.mode); });
+  // Done ends scan mode too, unless the camera isn't available and it is needed for other ways to scan.
+  $("scDone").addEventListener("click", function () {
+    if (!scanner.needsScanMode) stopScanMode();
+    closeScanner();
+  });
+  $("scanDialog").addEventListener("close", function () {
+    if (!$("scanDialog").open) stopCamera();
+  });
+  // Phones cut the camera off while the page is in the background: start it again on return.
+  document.addEventListener("visibilitychange", function () {
+    if (!$("scanDialog").open || $("scRun").hidden) return;
+    if (document.visibilityState === "visible") startCamera();
+    else stopCamera();
+  });
+
   // ---------- Unpacking ----------
   // box.unpacked is "" while a box is still packed, otherwise when it was marked unpacked.
   function appendUnpackedTag(parent, box) {
@@ -2224,13 +2699,16 @@
 
   // Resolves to { changed, saved }: saved is true when the change was kept on this device.
   function sendUnpack(ids, unpacked) {
-    if (offlineMode || navigator.onLine === false) {
+    if (trackerUnreachable()) {
       return Promise.resolve({ changed: queueUnpacks(ids, unpacked), saved: true });
     }
-    return api("POST", "/api/boxes/unpack", { ids: ids, unpacked: unpacked }).then(function (res) {
+    return api("POST", "/api/boxes/unpack", { ids: ids, unpacked: unpacked }, undefined,
+               quickTimeout(ids)).then(function (res) {
       if (!res.changed) throw new ApiError(404, "That box isn't in the tracker anymore.");
       forgetPending(readPendingUnpacks, writePendingUnpacks, ids);
-      return loadBoxes().then(function () { return { changed: res.changed, saved: false }; });
+      return reloadAfterChange(ids, function (b) {
+        b.unpacked = unpacked ? (b.unpacked || new Date().toISOString()) : "";
+      }).then(function () { return { changed: res.changed, saved: false }; });
     }, function (err) {
       if (err.status !== 0) throw err;
       return { changed: queueUnpacks(ids, unpacked), saved: true };
@@ -2284,6 +2762,31 @@
   var flushing = false;
   var reconnecting = false;
   var SAVED_NOTE = " — saved on this device until the tracker can be reached";
+
+  // After a scan finds the tracker unreachable, the next changes are saved on this device straight
+  // away rather than each waiting for its own time limit. Loading the box list ends this early.
+  var QUICK_TIMEOUT_MS = 8000;
+  var TRACKER_DOWN_MS = 30 * 1000;
+  var trackerDownUntil = 0;
+
+  function trackerUnreachable() {
+    return offlineMode || navigator.onLine === false || Date.now() < trackerDownUntil;
+  }
+
+  // Changing many boxes at once may fairly take longer, so only single-box changes are limited.
+  function quickTimeout(ids) { return ids.length === 1 ? QUICK_TIMEOUT_MS : undefined; }
+
+  // Reloads the list after the tracker accepted a change. If the connection drops just then, the
+  // change still counts: show it on this device's copy instead of reporting a failure.
+  function reloadAfterChange(ids, change) {
+    return loadBoxes(quickTimeout(ids)).catch(function (err) {
+      if (err.status !== 0) throw err;
+      ids.map(findBox).filter(Boolean).forEach(change);
+      saveOfflineCopy();
+      render();
+      if (viewedBoxId) renderBoxView();
+    });
+  }
 
   function saveOfflineCopy() {
     try {
@@ -2404,13 +2907,15 @@
 
   // Resolves to { moved, saved }: saved is true when the move was kept on this device.
   function sendMove(ids, location) {
-    if (offlineMode || navigator.onLine === false) {
+    if (trackerUnreachable()) {
       return Promise.resolve({ moved: queueMoves(ids, location), saved: true });
     }
-    return api("POST", "/api/boxes/move", { ids: ids, location: location }).then(function (res) {
+    return api("POST", "/api/boxes/move", { ids: ids, location: location }, undefined,
+               quickTimeout(ids)).then(function (res) {
       if (!res.moved) throw new ApiError(404, "That box isn't in the tracker anymore.");
       forgetPending(readPending, writePending, ids);
-      return loadBoxes().then(function () { return { moved: res.moved, saved: false }; });
+      return reloadAfterChange(ids, function (b) { b.location = location; })
+        .then(function () { return { moved: res.moved, saved: false }; });
     }, function (err) {
       if (err.status !== 0) throw err;
       return { moved: queueMoves(ids, location), saved: true };
@@ -2455,7 +2960,7 @@
         // Skip a change that was replaced or sent straight away (e.g. a correction tapped while
         // earlier changes were still being sent): sending it now would undo the newer one.
         if (stopped || !job.current()) return;
-        return api("POST", job.path, job.body).then(function (res) {
+        return api("POST", job.path, job.body, undefined, QUICK_TIMEOUT_MS).then(function (res) {
           if (!res[job.count]) {
             var box = findBox(job.id);
             problems.push((box ? "Box " + box.number : "A box") + job.gone);

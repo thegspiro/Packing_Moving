@@ -878,6 +878,14 @@ class QrSupportTests(ServerTestCase):
         self.assertEqual(res.status, 200)
         self.assertIn("text/javascript", res.getheader("Content-Type"))
 
+    def test_qr_reader_served_and_kept_for_offline_use(self):
+        res, body = self.request_bytes("GET", "/jsqr.js", cookie=False)
+        self.assertEqual(res.status, 200)
+        self.assertIn("text/javascript", res.getheader("Content-Type"))
+        self.assertIn(b'root["jsQR"]', body)
+        _, worker = self.request_bytes("GET", "/sw.js", cookie=False)
+        self.assertEqual(worker.count(b'"/jsqr.js"'), 3)
+
     def test_service_worker_served_without_login(self):
         # Browsers fetch the service worker on their own, without the page's request header.
         res, body = self.request_bytes("GET", "/sw.js", headers={"X-Requested-With": ""}, cookie=False)
