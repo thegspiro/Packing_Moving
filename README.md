@@ -228,6 +228,10 @@ browser's print window, choose the paper size that matches your roll, set
 Margins to **None** and Scale to **Default/100%**. The printer must offer that
 paper size — for a wireless Rollo, add custom sizes in the Rollo app.
 
+On 4" x 6" labels, long room names, locations and notes wrap onto more lines and
+move everything below them down. If space runs short, the text gets smaller and
+the contents list ends with "+ N more".
+
 ### Reprinting labels
 
 When the print window closes, the tracker asks whether the labels printed OK.

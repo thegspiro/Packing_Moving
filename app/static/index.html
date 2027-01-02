@@ -223,8 +223,13 @@
 
   /* 4 x 6 in, portrait */
   .label.size-4x6 { width: 4in; height: 6in; padding: 0.2in; }
+  /* Long text wraps and pushes the lines below it down; only the contents list gives up space. */
+  .size-4x6 > :not(.lbl-contents) { flex-shrink: 0; }
+  .size-4x6 .lbl-room, .size-4x6 .lbl-location { white-space: normal; overflow: visible; }
+  .size-4x6 .lbl-location, .size-4x6 .lbl-room.break-words { overflow-wrap: anywhere; }
   .size-4x6 .lbl-title { font-size: 18pt; font-weight: 700; letter-spacing: .15em; text-align: center; }
   .size-4x6 .lbl-number { font-size: 100pt; text-align: center; }
+  .size-4x6.small-number .lbl-number { font-size: 72pt; }
   .size-4x6 .lbl-room { font-size: 28pt; text-align: center; border-top: 4px solid #000; padding-top: 4px; }
   .size-4x6 .lbl-location { font-size: 11pt; text-align: center; margin-top: 2px; }
   .size-4x6 .lbl-location.main { font-size: 18pt; border-top: 4px solid #000; padding-top: 6px; }
@@ -237,7 +242,8 @@
   .size-4x6 ul.two-col { column-gap: 0.25in; }
   .size-4x6 .lbl-footer { display: flex; gap: 0.12in; align-items: flex-end; margin-top: 6px; }
   .size-4x6 .lbl-footer-text { flex: 1 1 auto; min-width: 0; }
-  .size-4x6 .lbl-notes { font-size: 10pt; overflow-wrap: anywhere; max-height: 0.8in; overflow: hidden; }
+  .size-4x6 .lbl-notes { font-size: 10pt; overflow-wrap: anywhere; }
+  .size-4x6.clip-notes .lbl-notes { max-height: 0.8in; overflow: hidden; }
   .size-4x6 .lbl-scan { font-size: 8pt; margin-top: 4px; }
   .size-4x6 .lbl-qr { width: 1.1in; height: 1.1in; flex: 0 0 auto; }
 
@@ -1585,9 +1591,9 @@
 
   // ---------- Labels ----------
   var LABEL_SIZES = {
-    "4x6": { width: "4in", height: "6in", build: buildLabel4x6 },
-    "3x2": { width: "3in", height: "2in", build: buildLabel3x2 },
-    "2x1": { width: "2in", height: "1in", build: buildLabel2x1 }
+    "4x6": { width: "4in", height: "6in", build: buildLabel4x6, fit: fitLabel4x6 },
+    "3x2": { width: "3in", height: "2in", build: buildLabel3x2, fit: fitLabel },
+    "2x1": { width: "2in", height: "1in", build: buildLabel2x1, fit: fitLabel }
   };
 
   function savedSize() {
@@ -1682,6 +1688,10 @@
     "3x2": [[10, false], [10, true], [9, true], [8, true]]
   };
 
+  // Room name sizes tried on a 4x6 label, largest first, until it takes at most two lines.
+  var ROOM_SIZES_4X6 = [28, 24, 20, 16];
+  var MIN_CONTENTS_HEIGHT_4X6 = 60; // CSS px (96 per inch): about five lines of the smallest text
+
   // Contents are filled in by fitLabel() once the label can be measured.
   function contentsList(box, maxItems) {
     var ul = el("ul", { className: "lbl-contents" });
@@ -1704,21 +1714,57 @@
   }
 
   // Shrink text, then use two columns, then cut the list short with "+ N more".
+  // Returns true if the list did not have to be cut short.
   function fitLabel(label, steps) {
     var ul = label.querySelector("ul.lbl-contents");
-    if (!ul || !steps) return;
+    if (!ul || !steps) return true;
     var step;
     for (var i = 0; i < steps.length; i++) {
       step = steps[i];
       ul.style.fontSize = step[0] + "pt";
       ul.classList.toggle("two-col", step[1]);
       fillList(ul, ul.packShown);
-      if (!overflows(ul)) return;
+      if (!overflows(ul)) return true;
     }
     for (var n = ul.packShown - 1; n >= 0; n--) {
       fillList(ul, n);
-      if (!overflows(ul)) return;
+      if (!overflows(ul)) return false;
     }
+    return false;
+  }
+
+  // True if the room name takes at most two lines without splitting a word.
+  function roomFitsTwoLines(room) {
+    var range = document.createRange();
+    range.selectNodeContents(room);
+    return range.getClientRects().length <= 2 && room.scrollWidth <= room.clientWidth;
+  }
+
+  // On a 4x6 label long text wraps and moves everything below it down. When that leaves too
+  // little space for the contents, make the room name smaller, then the box number, and only
+  // then cut the notes short.
+  function fitLabel4x6(label, steps) {
+    var ul = label.querySelector("ul.lbl-contents");
+    var room = label.querySelector(".lbl-room");
+    var size = 0;
+    function contentsHaveSpace() {
+      return fitLabel(label, steps) || ul.clientHeight >= MIN_CONTENTS_HEIGHT_4X6;
+    }
+    if (room) {
+      while (!roomFitsTwoLines(room) && size < ROOM_SIZES_4X6.length - 1) {
+        room.style.fontSize = ROOM_SIZES_4X6[++size] + "pt";
+      }
+      room.classList.add("break-words"); // a single word wider than the label still has to wrap
+    }
+    if (contentsHaveSpace()) return;
+    while (room && size < ROOM_SIZES_4X6.length - 1) {
+      room.style.fontSize = ROOM_SIZES_4X6[++size] + "pt";
+      if (contentsHaveSpace()) return;
+    }
+    label.classList.add("small-number");
+    if (contentsHaveSpace()) return;
+    label.classList.add("clip-notes");
+    fitLabel(label, steps);
   }
 
   function buildLabel2x1(box) {
@@ -1790,7 +1836,7 @@
     area.classList.add("measuring");
     var labels = area.querySelectorAll(".label");
     for (var i = 0; i < labels.length; i += copies) {
-      fitLabel(labels[i], FIT_STEPS[sizeKey]);
+      size.fit(labels[i], FIT_STEPS[sizeKey]);
       for (var c = 1; c < copies; c++) {
         labels[i + c].parentNode.replaceChild(labels[i].cloneNode(true), labels[i + c]);
       }
